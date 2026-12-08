@@ -216,6 +216,7 @@ def test_periodo_invalido_volta_ao_padrao(client, cenario):
 
 def test_pagina_e_menu():
     from pathlib import Path
-    assert "{ href: '/tratativas', rotulo: 'Tratativas' }" in Path('static/joga-header.js').read_text(encoding='utf-8')
+    # menu lateral (12/2026): o item ganhou ícone, então confere href + rótulo, não a linha inteira
+    assert "{ href: '/tratativas', rotulo: 'Tratativas'," in Path('static/joga-header.js').read_text(encoding='utf-8')
     html = Path('tratativas.html').read_text(encoding='utf-8')
     assert '/api/tratativas' in html and 'data-joga-header' in html

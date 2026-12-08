@@ -2037,7 +2037,7 @@ Multpel HTML/                       ← repo multpelhtlm (branch feat/fusao-esto
 ├── login.html · trocar-senha.html
 ├── static/
 │   ├── tema.css                    # 🆕 paleta única (escuro + [data-tema="claro"])
-│   ├── joga-header.js              # 🆕 cabeçalho único: menu, seletor de área, toggle de tema
+│   ├── joga-header.js              # cabeçalho único: menu LATERAL (Comercial e Gestão de Estoque, 12/2026), seletor de área, tema
 │   ├── chart-tema.js               # 🆕 Chart.js lê a cor do tema (carrega DEPOIS do tema.css!)
 │   ├── joga-mark.svg / -claro.svg  # 🆕 marca troca com o tema (hexágono creme ↔ preto)
 │   ├── joga-loader.svg / -claro.svg
