@@ -196,7 +196,10 @@ def _filiais_key(filiais):
 _NOMES_FILIAL_PADRAO = {"3": "Matriz", "4": "A&M", "5": "Deposito",
                         "7": "Telemarketing", "8": "Atacado", "9": "JID", "14": "AC"}
 _UNIDADES_PADRAO = {
-    "atacado": {"nome": "Atacado", "estoque": ["3", "5"],            "venda": ["3", "7", "8"]},
+    # `filial_venda`: a filial de estoque de onde a venda SAI (balcão/expedição) — as outras de
+    # estoque são origem de transferência. Liga o "Falta na Matriz" (`core.falta_na_filial_venda`).
+    "atacado": {"nome": "Atacado", "estoque": ["3", "5"],            "venda": ["3", "7", "8"],
+                "filial_venda": "3"},
     "am":      {"nome": "A&M",     "estoque": ["4"],                 "venda": ["4"]},
     "ac":      {"nome": "AC",      "estoque": ["14"],                "venda": ["14"]},
     "jid":     {"nome": "JID",     "estoque": ["9"],                 "venda": ["9"]},
@@ -280,6 +283,62 @@ def _filiais_estoque():
 def _filiais_venda():
     """Filiais de VENDA/faturamento (RCA) da unidade atual."""
     return list(UNIDADES[_unidade()]["venda"])
+
+
+# ───────────────────── falta na filial de VENDA (transferir do depósito) ─────────────────────
+# Regras do João Victor (08/12/2026): entra abaixo de 15 dias de cobertura na filial de venda e a
+# transferência leva a 30. Env para não precisar de deploy se ele mudar de ideia.
+FALTA_VENDA_GATILHO = int(os.getenv("FALTA_VENDA_GATILHO_DIAS", "15"))
+FALTA_VENDA_ALVO = int(os.getenv("FALTA_VENDA_ALVO_DIAS", "30"))
+
+
+def _filial_venda():
+    """(filial de venda, [filiais de origem]) da unidade atual, ou (None, []) se ela não tem.
+
+    Só vale se a unidade declara `filial_venda`, ela é uma das filiais de ESTOQUE e há outra de
+    onde transferir. Unidade de uma filial só (A&M, AC, JID) e o `UNIDADES_JSON` da demo sem a
+    chave → a função some da tela, sem erro."""
+    u = UNIDADES[_unidade()]
+    est = [str(f).strip() for f in u.get("estoque") or []]
+    fv = str(u.get("filial_venda") or "").strip()
+    origem = [f for f in est if f != fv]
+    if not fv or fv not in est or not origem:
+        return None, []
+    return fv, origem
+
+
+def _estoque_origem(filiais):
+    """Linhas do PCEST com saldo nas filiais de origem (`q_estoque_origem`). Levanta se falhar —
+    quem chama decide como avisar (a tela diz que a lista está indisponível, não que está vazia)."""
+    key = f"origem:{_filiais_key(filiais)}"
+    hit = pbi._CACHE.get(key)
+    if hit is not None:
+        return hit
+    rows = (PS.estoque_origem(filiais) if pbi.CONFIG["data_source"] == "postgres"
+            else pbi.run_dax(Q.q_estoque_origem(filiais)))
+    pbi._CACHE.set(key, rows, 1800)          # mesma validade do snapshot de onde sai a subtração
+    return rows
+
+
+def _aplicar_falta_venda(produtos, params):
+    """Marca os itens em falta na filial de venda e devolve o bloco `falta_venda` do payload."""
+    fv, origem = _filial_venda()
+    if not fv:
+        return {"ativo": False}
+    info = {"ativo": True, "filial_venda": fv, "nome_venda": NOMES_FILIAL.get(fv) or f"Filial {fv}",
+            "origem": origem,
+            "nome_origem": " + ".join(NOMES_FILIAL.get(f) or f"Filial {f}" for f in origem),
+            "gatilho": FALTA_VENDA_GATILHO, "alvo": FALTA_VENDA_ALVO}
+    if params.get("base_estoque") == "endereco":
+        # o disponível vira o endereçado (WMS) e a subtração por filial deixa de fechar
+        return {**info, "ativo": False, "motivo": "base de estoque = endereçado"}
+    try:
+        rows = _estoque_origem(origem)
+    except Exception as e:                                       # noqa: BLE001
+        print(f"[falta_venda] saldo das origens indisponível ({e}).")
+        return {**info, "ativo": False, "indisponivel": True}
+    info["n"] = core.falta_na_filial_venda(produtos, rows, FALTA_VENDA_GATILHO, FALTA_VENDA_ALVO)
+    return info
 
 
 def _snapshot_rows(filiais):
@@ -1181,6 +1240,8 @@ def _build_produtos(venda_periodo=None):
     for p in g.chegou_e_saiu:
         p["chegou_e_saiu"] = True
     produtos = [p for p in produtos if p["codprod"] not in cods_chegada]
+    # zerado/acabando na filial que VENDE com saldo no depósito (João Victor, 08/12/2026)
+    g.falta_venda = _aplicar_falta_venda(produtos, params)
     return produtos, params, filiais_e
 
 
@@ -1316,6 +1377,8 @@ def api_snapshot():
         # chegou nos últimos dias e já saiu (estoque zero, sem venda): FORA de `produtos` para
         # não mexer em contador nenhum; só o filtro "Entrou nos últimos X dias" os mostra
         "chegou_e_saiu": chegou_e_saiu(),
+        # "Falta na Matriz" da aba Estoque zerado: filiais, gatilho/alvo e se a lista está de pé
+        "falta_venda": g.get("falta_venda") or {"ativo": False},
         # ⚠️ `params` viaja porque a watchlist "Em desaceleração" é parametrizável (janela,
         # cobertura e piso de valor). Sem ele o card sairia sempre nos defaults e os campos de
         # ⚙ Parâmetros não moveriam nada — a mesma falha silenciosa do `novo_dias`.
@@ -3335,6 +3398,19 @@ _CSV_COLS["zerado_vendas"] = ["codprod", "descricao", "fornecedor", "comprado_cx
                               "previsao_entrega", "situacao_entrega"]
 
 
+# Falta na filial de VENDA, para a LOGÍSTICA que faz a transferência (João Victor, 08/12/2026).
+# Quantidade a transferir em caixas fechadas; sem fator (ou menos de uma caixa no depósito), em
+# unidades — cada linha preenche só uma das duas, a mesma política do `zerado_vendas`.
+_CSV_COLS["falta_venda"] = ["codprod", "descricao", "fornecedor", "curva_abc", "disp_venda", "cob_venda",
+                            "disp_origem", "giro_mes", "transferir_cx", "transferir_un_sem_fator",
+                            "cob_venda_apos", "transferir_tudo", "qtd_ja_pedida", "previsao_entrega"]
+
+
+def _falta_para_logistica(p):
+    cx = p.get("transferir_cx")
+    return {**p, "transferir_un_sem_fator": None if cx else p.get("transferir_un")}
+
+
 def _zerado_para_vendas(p):
     """Quantidade comprada em CAIXAS (mesma régua do `_com_estoque_cx`) e a situação da entrega em
     texto — o vendedor não abre o painel, lê o PDF no grupo, então a ressalva vai escrita."""
@@ -3745,6 +3821,10 @@ def _export_data(view):
                              and ((p.get("qtd_ja_pedida") or 0) > 0 or (p.get("qt_transicao") or 0) > 0)),
                             key=lambda p: ((p.get("fornecedor") or "").upper(),
                                            p.get("previsao_entrega") or "", p.get("codprod") or 0))
+        elif view == "falta_venda":
+            # o mais perto de zerar primeiro; empate (zerados) pelo maior giro
+            linhas = sorted((_falta_para_logistica(p) for p in produtos if p.get("falta_venda")),
+                            key=lambda p: (p.get("cob_venda") or 0, -(p.get("giro_dia") or 0)))
         elif view == "ruptura":
             # cobertura de estoque por faixa (base inteira, métrica da planilha) — maior valor 1º
             linhas = sorted(produtos, key=lambda p: -(p.get("valor") or 0))
@@ -4037,7 +4117,16 @@ _PDF_COLS["zerado_vendas"] = [
     ("comprado_cx", "Qtd (cx)", "int"), ("comprado_un_sem_fator", "Qtd (un)", "int"),
     ("previsao_entrega", "Previsão", "date"), ("situacao_entrega", "Situação", "text", 48)]
 
-_PDF_TITULO = {"rever_compra": "Pararam de vender — itens com giro e sem venda há 60+ dias",
+_PDF_COLS["falta_venda"] = [
+    ("codprod", "Cód", "text"), ("descricao", "Produto", "text", 40), ("fornecedor", "Fornecedor", "text", 22),
+    ("disp_venda", "Disp. venda", "int"), ("cob_venda", "Cob.(d)", "num"),
+    ("disp_origem", "No depósito", "int"),
+    ("transferir_cx", "Transferir (cx)", "int"), ("transferir_un_sem_fator", "Transferir (un)", "int"),
+    ("cob_venda_apos", "Cob. após (d)", "num"), ("previsao_entrega", "Compra chega", "date")]
+
+_PDF_TITULO = {"falta_venda": f"Falta na filial de venda — transferir do depósito "
+                              f"(abaixo de {FALTA_VENDA_GATILHO} dias, repor até {FALTA_VENDA_ALVO})",
+               "rever_compra": "Pararam de vender — itens com giro e sem venda há 60+ dias",
                "zerado_vendas": "Zerados já comprados — previsão de entrega para o time de vendas",
                "parado_vendas": "Estoque parado — para o time de vendas",
                "pesquisa": "Pesquisa de preço", "produtos": "Produtos", "comprasvendas": "Compras × Vendas", "reposicao": "Reposição",

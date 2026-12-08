@@ -845,8 +845,11 @@ function agg(P){
 
 /* ───────── charts / tabela ───────── */
 function chart(id,cfg){ if(S.charts[id]) S.charts[id].destroy(); const c=document.getElementById(id); if(c) S.charts[id]=new Chart(c,cfg); }
-function renderTable(P,cols,view,onClickRow){
-  const sk=S.sort[view]||{key:cols[0].key,dir:-1};
+// `sortId`: chave própria de ordenação quando a MESMA aba alterna entre duas listas (Estoque
+// zerado × Falta na Matriz) — sem ela a ordenação de uma vazava para a outra, em coluna que nem existe lá.
+function renderTable(P,cols,view,onClickRow,sortId){
+  const sid=sortId||view;
+  const sk=S.sort[sid]||{key:cols[0].key,dir:-1};
   const rows=[...P].sort((a,b)=>{let x=a[sk.key],y=b[sk.key]; if(x==null)x=-Infinity; if(y==null)y=-Infinity;
     if(typeof x==='string'||typeof y==='string')return sk.dir*String(x).localeCompare(String(y)); return sk.dir*(x-y);});
   const head=cols.map(c=>`<th class="${c.num?'num':''}" data-k="${c.key}">${c.label}${tip(view,c.label)}${sk.key===c.key?(sk.dir<0?' ↓':' ↑'):''}</th>`).join('');
@@ -856,7 +859,7 @@ function renderTable(P,cols,view,onClickRow){
     if(c.fmt)v=c.fmt(v,p); return`<td class="${c.num?'num':''}">${v==null?'—':v}</td>`;}).join('')+'</tr>').join('');
   const note=`<div class="count-line">${int(rows.length)} itens${rows.length>400?' (mostrando 400)':''}</div>`;
   setTimeout(()=>{ const cont=$('#v-'+view);
-    cont.querySelectorAll('thead th').forEach(th=>th.onclick=()=>{const k=th.dataset.k,cur=S.sort[view]||{};S.sort[view]={key:k,dir:cur.key===k?-cur.dir:-1};render();});
+    cont.querySelectorAll('thead th').forEach(th=>th.onclick=()=>{const k=th.dataset.k,cur=S.sort[sid]||{};S.sort[sid]={key:k,dir:cur.key===k?-cur.dir:-1};render();});
     cont.querySelectorAll('tbody tr[data-cod]').forEach(tr=>tr.onclick=e=>{ if(e.target.closest('.rowact'))return; (onClickRow||openProduto)(tr.dataset.cod);});
   },0);
   return note+`<div class="tbl-wrap${view==='produtos'?' freeze2':''}"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -936,7 +939,8 @@ function exportQS(){
   if(meu('sem_ped') && f.semPed) p.set('sem_ped','1');
   if(meu('a_liberar') && f.aLiberar) p.set('a_liberar','1');
   if(meu('desacel') && f.desacel) p.set('desacel','1');   // filtro COMPOSTO: o back o refaz com os mesmos params
-  if(meu('ez_status') && f.ezStatus) p.set('ez_status',f.ezStatus);
+  // na lista "Falta na Matriz" o filtro de status some da tela, então não pode recortar o export
+  if(meu('ez_status') && f.ezStatus && f.ezLista!=='falta') p.set('ez_status',f.ezStatus);
   if(meu('cob_faixa') && f.cobFaixa && f.cobFaixa.length) p.set('cob_faixa',f.cobFaixa.join(','));
   if(meu('cob_sub') && f.cobSub) p.set('cob_sub',f.cobSub);
   if(meu('cob_ped') && f.cobPed) p.set('cob_ped',f.cobPed);
@@ -1171,7 +1175,58 @@ function renderEstoqueZero(P){
     {key:'status_exec',label:'Status',html:p=>statExec(p.status_exec)}];
   const statuses=[...new Set(z.map(p=>p.status_exec))];
   const zf=S.cli.ezStatus?z.filter(p=>p.status_exec===S.cli.ezStatus):z;
-  $('#v-estoque_zero').innerHTML=head('Estoque zerado e negativo','estoque_zero')+
+  // ── "Falta na Matriz" (João Victor, 08/12/2026): a unidade soma o estoque da filial de venda
+  // com o do depósito, então o item zerado no balcão com saldo no depósito NÃO está na lista
+  // acima. Segunda lista da mesma aba, no padrão Queda × Em alta do Radar: os cards não mudam,
+  // a tabela troca. Só existe em unidade com `filial_venda` (core.falta_na_filial_venda).
+  const FV=(S.meta&&S.meta.falta_venda)||{};
+  const temFV=!!(FV.ativo||FV.indisponivel);
+  if(!temFV && S.cli.ezLista==='falta') S.cli.ezLista='';
+  const emFalta=FV.ativo&&S.cli.ezLista==='falta';
+  const fl=FV.ativo?P.filter(p=>p.falta_venda):[];
+  const nv=esc(FV.nome_venda||''), no=esc(FV.nome_origem||'depósito');
+  const segFV=!temFV?'':`<div class="seg" id="ez-lista" style="margin:4px 0 8px">
+      <span class="seg-opt ${!emFalta?'on':''}" data-l="">Zerados / negativos (${int(z.length)})</span>
+      <span class="seg-opt ${emFalta?'on':''}" data-l="falta" ${FV.indisponivel?`title="O saldo do ${no} não pôde ser lido agora — a lista volta quando o BI responder." style="opacity:.5;cursor:not-allowed"`:''}>Falta na ${nv} (${FV.indisponivel?'—':int(fl.length)})</span></div>`;
+  let corpo;
+  if(emFalta){
+    Object.assign(TIPS.estoque_zero,{
+      ['Na '+FV.nome_venda]:`Disponível na filial ${FV.filial_venda} (${FV.nome_venda}) = disponível do ${S.unidadeNome||'Atacado'} − disponível do ${FV.nome_origem}. Mesma régua do card: gerencial − avaria − reserva.`,
+      'Cob. venda':`Dias que o disponível da ${FV.nome_venda} aguenta no giro da unidade inteira (inclui o que as outras filiais de faturamento vendem a partir dela). Entra na lista abaixo de ${FV.gatilho} dias.`,
+      ['No '+FV.nome_origem]:`Saldo disponível no ${FV.nome_origem}, de onde sai a transferência.`,
+      'Transferir':`Quanto levar do ${FV.nome_origem} para a ${FV.nome_venda} chegar a ${FV.alvo} dias, em caixas fechadas, limitado ao saldo de lá. "tudo" = o ${FV.nome_origem} não tem o suficiente para os ${FV.alvo} dias. Pedido de compra em aberto NÃO abate: a ideia é esvaziar o depósito primeiro (estoque mais antigo).`,
+      'Cob. após':`Cobertura da ${FV.nome_venda} depois da transferência.`,
+    });
+    if(!S.sort.ez_falta) S.sort.ez_falta={key:'cob_venda',dir:1};
+    const diasCell=v=>v==null?'—':(v<=0?`<b style="color:${C.red}">zerado</b>`:`${dec(v,1)} d`);
+    const colsF=[colCod,colProd,colForn,{key:'curva_abc',label:'ABC',badge:true},
+      {key:'disp_venda',label:'Na '+nv,num:true,html:p=>cxUn(p.disp_venda,p.caixa)},
+      {key:'cob_venda',label:'Cob. venda',num:true,html:p=>diasCell(p.cob_venda)},
+      {key:'disp_origem',label:'No '+no,num:true,html:p=>cxUn(p.disp_origem,p.caixa)},
+      {key:'giro_mes',label:'Giro/mês',num:true,html:p=>`${cxUn(p.giro_mes,p.caixa)} ${spark(p.serie_giro)}`},
+      {key:'transferir_un',label:'Transferir',num:true,html:p=>`<b>${p.transferir_cx?`${int(p.transferir_cx)} cx · ${int(p.transferir_un)} un`:`${int(p.transferir_un)} un`}</b>${p.transferir_tudo?` <small class="muted" title="O ${no} não tem o suficiente para ${FV.alvo} dias: vai tudo o que há lá">tudo</small>`:''}`},
+      {key:'cob_venda_apos',label:'Cob. após',num:true,html:p=>diasCell(p.cob_venda_apos)},
+      {key:'qtd_ja_pedida',label:'Já ped.',num:true,html:p=>p.qtd_ja_pedida>0?cxUn(p.qtd_ja_pedida,p.caixa):'—'},
+      cols.find(c=>c.key==='previsao_entrega')];
+    corpo=`<div class="count-line">Itens com menos de <b>${int(FV.gatilho)} dias</b> de cobertura na ${nv} (zerados inclusos) e saldo no ${no}. Cobertura medida no giro da unidade inteira. A coluna <b>Transferir</b> leva a ${nv} a <b>${int(FV.alvo)} dias</b>, sem passar do que há no ${no}; pedido de compra em aberto não abate (o depósito sai primeiro) e aparece ao lado.</div>
+       <div class="count-line">Para a logística — a mesma lista, do mais perto de zerar para o mais folgado: ${exportBtns('falta_venda')}</div>`+
+      renderTable(fl,colsF,'estoque_zero',null,'ez_falta');
+  } else {
+    corpo=`<div class="fb-group" style="margin:0 0 6px"><label>Filtrar status</label>
+       <select id="ez-status" class="fb-control" style="width:auto">
+         <option value="">Todos</option>
+         ${statuses.map(s=>`<option value="${s}" ${S.cli.ezStatus===s?'selected':''}>${STAT_EXEC[s]?STAT_EXEC[s][0]:s}</option>`).join('')}
+       </select></div>
+     <div class="count-line">Todos os produtos com estoque (gerencial) ≤ 0. "Já ped." = pedido de compra real em aberto (Winthor). <b>"Previsão"</b> = chegada do primeiro pedido em aberto; com <b>≈</b> é estimada (data do pedido + prazo do fornecedor), porque o pedido não tem previsão no Winthor. <b>"Recebido"</b> = mercadoria que já chegou e está em <b>pré-entrada</b> (bloqueada, aguardando liberação) — ela já entra na projeção, então não aparece mais como compra a fazer.</div>
+     <div class="count-line">Para o time de vendas — só os zerados <b>já comprados</b> (com pedido ou recebidos), quantidade em caixas e previsão de entrega, mesmo recorte da tela: ${exportBtns('zerado_vendas')}</div>`+
+      renderTable(zf,cols,'estoque_zero');
+  }
+  // os cards são os mesmos nas duas listas; só a tabela (e o export ao lado dela) troca
+  // na lista da falta o Excel/PDF do título exportaria os ZERADOS, não o que está na tela: some
+  // e fica só o export da própria lista, ao lado dela
+  const titulo=emFalta?`<h2 class="section"><span>Estoque zerado e negativo${tip('estoque_zero','_title')}</span></h2>`
+    :head('Estoque zerado e negativo','estoque_zero');
+  $('#v-estoque_zero').innerHTML=titulo+
     `<div class="kpi-grid" style="grid-template-columns:repeat(6,1fr)">
        ${kpi('Zerados / negativos',int(z.length),int(neg.length)+' negativos',C.red)}
        ${kpi('Com giro (ruptura real)',int(comGiro.length),'precisam repor',C.orange)}
@@ -1179,16 +1234,11 @@ function renderEstoqueZero(P){
        ${kpi('Recebido · aguard. liberação',int(z.filter(p=>(p.qt_transicao||0)>0).length),'já no armazém, em pré-entrada',C.accent)}
        ${kpi('Venda perdida (ruptura)',money(vendaPerdida),'dias em ruptura × giro × preço de venda',C.purple)}
        ${kpi('Custo de reposição',money(custoRepor),'repor até o alvo · c/ impostos',C.accent2)}
-     </div>
-     <div class="fb-group" style="margin:0 0 6px"><label>Filtrar status</label>
-       <select id="ez-status" class="fb-control" style="width:auto">
-         <option value="">Todos</option>
-         ${statuses.map(s=>`<option value="${s}" ${S.cli.ezStatus===s?'selected':''}>${STAT_EXEC[s]?STAT_EXEC[s][0]:s}</option>`).join('')}
-       </select></div>
-     <div class="count-line">Todos os produtos com estoque (gerencial) ≤ 0. "Já ped." = pedido de compra real em aberto (Winthor). <b>"Previsão"</b> = chegada do primeiro pedido em aberto; com <b>≈</b> é estimada (data do pedido + prazo do fornecedor), porque o pedido não tem previsão no Winthor. <b>"Recebido"</b> = mercadoria que já chegou e está em <b>pré-entrada</b> (bloqueada, aguardando liberação) — ela já entra na projeção, então não aparece mais como compra a fazer.</div>
-     <div class="count-line">Para o time de vendas — só os zerados <b>já comprados</b> (com pedido ou recebidos), quantidade em caixas e previsão de entrega, mesmo recorte da tela: ${exportBtns('zerado_vendas')}</div>`+
-    renderTable(zf,cols,'estoque_zero');
+     </div>`+segFV+corpo;
   const sel=$('#ez-status'); if(sel) sel.onchange=e=>{S.cli.ezStatus=e.target.value;render();};
+  $('#v-estoque_zero').querySelectorAll('#ez-lista .seg-opt').forEach(o=>o.onclick=()=>{
+    if(o.dataset.l==='falta'&&!FV.ativo) return;        // indisponível: o botão fica, mas não abre
+    S.cli.ezLista=o.dataset.l; render();});
 }
 
 const QUAL_CHK={

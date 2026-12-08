@@ -112,6 +112,22 @@ def entradas_recentes(desde, filiais=None):
 
 
 # ───────────────────────── estoque de UM produto em cada filial (drawer 360°) ─────────
+def estoque_origem(filiais):
+    """Espelha q_estoque_origem: saldo por CODPROD × CODFILIAL nas filiais de origem, só com saldo."""
+    if not filiais:
+        return []
+    with analytics_conn() as c:
+        cur = c.cursor()
+        cur.execute(f"""
+            SELECT codprod, codfilial, sum(qtestger), sum(qtreserv), sum(qtbloqueada)
+            FROM pcest WHERE 1=1{_fil(filiais)}
+            GROUP BY codprod, codfilial
+            HAVING sum(qtestger) <> 0
+        """)
+        return [{"CODPROD": cod, "CODFILIAL": fil, "qtestger": _f(qeg), "qtreserv": _f(qr), "qtbloq": _f(qb)}
+                for (cod, fil, qeg, qr, qb) in cur.fetchall()]
+
+
 def estoque_filiais_produto(codprod):
     """Espelha q_estoque_filiais_produto: PCEST de um produto, uma linha por filial, SEM recorte
     de filial (a pergunta é o que está fora da unidade). Aliases do snapshot (qtbloq, giro_m1..3)."""

@@ -1027,6 +1027,38 @@ Previsão · Situação. Motor `core.chegadas_por_produto`, sobre os cabeçalhos
   zerado é sempre R$ 0, então cada view tem o seu resumo ("N com pedido" / "N atrasados"). Com o
   grupo, a coluna Fornecedor sai da tabela e a descrição herda a largura.
 
+**Falta na Matriz: zerado no balcão com saldo no depósito** (08/12/2026, João Victor: *"os
+vendedores só conseguem vender pela filial 3, porém a logística recebe pela 3 e pela 5… não
+conseguimos ver o que está em casa filial, apenas item a item"*). O Atacado soma o estoque da 3 e
+da 5, então o item zerado na 3 com saldo na 5 **não aparece como zerado em tela nenhuma** — o
+vendedor não tem o que vender e o painel diz que tem. Segunda lista da aba **Estoque zerado**
+(botões *Zerados / negativos* × *Falta na Matriz*, padrão Queda × Em alta do Radar: os cards não
+mudam, a tabela troca) + view `falta_venda` no catálogo do e-mail (para a logística). Motor
+`core.falta_na_filial_venda`.
+- **Regras fechadas com o João:** entra com cobertura na filial de venda **< 15 dias** (zerado
+  incluso), giro > 0 e saldo no depósito; **Transferir** leva a **30 dias**, em caixa fechada,
+  limitado ao saldo de lá (menos de uma caixa ou sem fator → unidades; "tudo" quando o depósito
+  não basta). Env `FALTA_VENDA_GATILHO_DIAS` / `FALTA_VENDA_ALVO_DIAS`.
+- ⚠️ **Pedido de compra em aberto NÃO abate** a transferência — decisão dele: esvaziar o depósito
+  primeiro (estoque mais antigo). O pedido e a previsão aparecem ao lado.
+- **Disponível na venda = disponível da unidade − disponível das origens** (mesma régua do card:
+  gerencial − avaria − reserva). A consulta (`q_estoque_origem`) traz só as filiais de ORIGEM e só
+  com saldo — poucas linhas, cache 30 min, sem pesar nas telas. Saldo negativo na origem entra na
+  subtração com sinal, mas não se transfere. Conferido no BI: a subtração bate com a leitura direta
+  da filial 3.
+- **Giro = o da UNIDADE.** O `QTVENDMES` do PCEST da 3 já inclui o que a 7 e a 8 faturam (medido
+  em 08/12/2026, produto a produto contra o RCA), que é a regra dele ("considerar a venda das três
+  filiais"). ⚠️ Achado junto, **não mexido**: em alguns itens que vivem no depósito o `QTVENDMES` da
+  3 sai bem acima da venda do RCA — infla o giro do card e da sugestão desses itens. Investigar.
+- **Filial de venda é dado da unidade** (`"filial_venda": "3"` no Atacado de `_UNIDADES_PADRAO`),
+  não código. Unidade sem a chave (A&M/AC/JID e o `UNIDADES_JSON` da demo) → a lista não aparece.
+  Base de estoque "endereçado" desliga (a subtração deixa de fechar). Falha na consulta →
+  botão apagado com aviso, nunca lista vazia.
+- O filtro de status da aba **não** viaja no export da falta (`exportQS`). A tabela tem ordenação
+  própria (`renderTable(..., sortId)`), do mais perto de zerar para o mais folgado.
+- 🚧 **Fase 2 pedida:** direcionar o RECEBIMENTO (receber direto na 3 o que tem giro) — regra e
+  lugar na tela a definir. Gate: `tests/test_falta_venda.py`.
+
 🩹 **Item zerado que vendeu no mês sumia do painel** (10/2026, achado pelo João Victor: *"o item
 56664 não aparece na JOGA, porém está ativo no Winthor"*). O `q_snapshot_estoque` corta quem tem
 estoque zero **e** venda zero nos 3 meses fechados — certo para o catálogo morto (**1.607** itens

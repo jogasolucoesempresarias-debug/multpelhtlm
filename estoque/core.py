@@ -618,6 +618,75 @@ def estoque_por_filial(linhas, params, nomes=None, filiais_unidade=None, filiais
     return out
 
 
+def falta_na_filial_venda(produtos, origem_rows, gatilho=15, alvo=30):
+    """Item que está acabando na filial que VENDE com saldo parado em outra filial da unidade —
+    "Falta na Matriz" da aba Estoque zerado (João Victor, 08/12/2026: "os vendedores só conseguem
+    vender pela filial 3, porém a logística recebe pela 3 e pela 5").
+
+    O Atacado soma o estoque da 3 e da 5: item zerado na 3 com saldo na 5 não aparece como zerado
+    em tela nenhuma — o vendedor não tem o que vender e o painel diz que tem.
+
+    `produtos`: os da unidade (`construir_produtos`), já com `qtdisp`, `giro_dia` e `caixa`.
+    `origem_rows`: PCEST das filiais de ORIGEM (sem a de venda), uma linha por produto × filial
+    (`queries.q_estoque_origem`).
+
+    Réguas (decididas com o João em 08/12/2026):
+    · disponível na venda = disponível da UNIDADE − disponível das origens. Mesma conta do card
+      (gerencial − avaria − reserva), por isso a subtração fecha sem consultar a filial de venda;
+    · cobertura na venda = disponível na venda ÷ giro diário da UNIDADE. O giro do PCEST da 3 já
+      inclui o que as filiais 7 e 8 faturam (medido em 08/12/2026: nos itens que a 7/8 venderam
+      no mês, o QTVENDMES da 3 bate com a venda 3+7+8 e praticamente nunca com a da 3 sozinha)
+      — que é a regra do João ("considerar a venda das três filiais");
+    · entra com cobertura < `gatilho` (zerado incluso), giro > 0 e saldo POSITIVO na origem;
+    · transferir = o que leva a filial de venda a `alvo` dias, em caixas fechadas, limitado ao
+      saldo da origem. ⚠️ Pedido de compra em aberto NÃO abate: o João quer esvaziar o depósito
+      primeiro (é o estoque mais antigo) — o pedido aparece ao lado, como informação.
+
+    Muta os produtos (campos abaixo em TODOS, para o drawer e o export) e devolve quantos faltam.
+    """
+    origem = {}
+    for r in origem_rows or []:
+        cod = int(_n(r.get("CODPROD")))
+        disp = _n(r.get("qtestger")) - _n(r.get("qtbloq")) - _n(r.get("qtreserv"))
+        o = origem.setdefault(cod, {"liquido": 0.0, "transferivel": 0.0})
+        o["liquido"] += disp                 # entra na subtração com sinal (fecha com o card)
+        o["transferivel"] += max(0.0, disp)  # saldo negativo é erro de saldo, não se transfere
+    n = 0
+    for p in produtos:
+        o = origem.get(p["codprod"]) or {"liquido": 0.0, "transferivel": 0.0}
+        disp_venda = _n(p.get("qtdisp")) - o["liquido"]
+        giro_dia = _n(p.get("giro_dia"))
+        cob = (max(0.0, disp_venda) / giro_dia) if giro_dia > 0 else None
+        p["disp_venda"] = _round(disp_venda)
+        p["disp_origem"] = _round(o["transferivel"])
+        p["cob_venda"] = _round(cob, 1) if cob is not None else None
+        p["falta_venda"] = False
+        p["transferir_un"] = p["transferir_cx"] = p["cob_venda_apos"] = None
+        p["transferir_tudo"] = False
+        if cob is None or cob >= gatilho or o["transferivel"] <= 0:
+            continue
+        precisa = alvo * giro_dia - max(0.0, disp_venda)
+        if precisa <= 0:                     # gatilho > alvo mal configurado
+            continue
+        caixa = _n(p.get("caixa"))
+        saldo = o["transferivel"]
+        if caixa > 1 and saldo >= caixa:
+            # caixa fechada; a sobra solta fica na origem
+            cx = min(math.ceil(precisa / caixa), int(saldo // caixa))
+            un = cx * caixa
+        else:
+            # sem fator de caixa, ou menos de uma caixa na origem: em unidades
+            cx = None
+            un = min(math.ceil(precisa), saldo)
+        p["falta_venda"] = True
+        p["transferir_un"] = _round(un)
+        p["transferir_cx"] = cx
+        p["transferir_tudo"] = un < precisa      # o depósito não basta para chegar ao alvo
+        p["cob_venda_apos"] = _round((max(0.0, disp_venda) + un) / giro_dia, 1)
+        n += 1
+    return n
+
+
 # Status/faixa de "produto novo": item que NUNCA vendeu e acabou de chegar. Vale nos dois eixos
 # (`parado_faixa`, da aba Estoque parado, e `status_parado`, do Cockpit) — é o mesmo conceito, e
 # duas grafias diferentes era como a Ruptura acabou com três implementações fora de sincronia.

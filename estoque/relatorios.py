@@ -14,6 +14,8 @@ RELATORIOS = [
     ("estoque_zero",      "Estoque zerado",                "Comprar"),
     ("ruptura",           "Cobertura",                     "Comprar"),
     ("ruptura_comprador", "Ruptura por comprador",         "Comprar"),
+    # para a LOGÍSTICA: o que transferir do depósito para a filial de venda (João, 08/12/2026)
+    ("falta_venda",       "Falta na filial de venda (transferir)", "Comprar"),
 
     ("parado",            "Estoque parado",                "Risco"),
     ("validade",          "Validade (FEFO)",               "Risco"),

@@ -798,6 +798,33 @@ FILTER(
 )"""
 
 
+# ───────────────────────── saldo nas filiais de ORIGEM (falta na filial de venda) ─────────
+def q_estoque_origem(filiais):
+    """Saldo no grão PRODUTO × FILIAL, só nas filiais de estoque que NÃO vendem (no Atacado, o
+    Depósito 5) e só onde há saldo — ver `core.falta_na_filial_venda`.
+
+    ⚠️ Não traz a filial de venda de propósito: o disponível dela sai de "disponível da unidade
+    − disponível daqui", na régua do card. Assim a consulta é minúscula (o Depósito guarda poucos
+    itens), em vez do corte produto × filial de todas as filiais, que pesaria em toda tela.
+    Colunas iguais às do `q_snapshot_estoque` para a subtração fechar no centavo."""
+    lista = _lista_filiais_dax(filiais)
+    if not lista:
+        return None
+    return f"""EVALUATE
+FILTER(
+    CALCULATETABLE(
+        ADDCOLUMNS(
+            SUMMARIZE(PCEST, PCEST[CODPROD], PCEST[CODFILIAL]),
+            "qtestger", CALCULATE(SUM(PCEST[QTESTGER])),
+            "qtreserv", CALCULATE(SUM(PCEST[QTRESERV])),
+            "qtbloq",   CALCULATE(SUM(PCEST[QTBLOQUEADA]))
+        ),
+        PCEST[CODFILIAL] IN {lista}
+    ),
+    [qtestger] <> 0
+)"""
+
+
 # ───────────────────────── estoque de UM produto em cada filial (drawer 360°) ─────────
 def q_estoque_filiais_produto(codprod):
     """Posição de UM produto em TODAS as filiais — o bloco "Estoque por filial" do drawer.
