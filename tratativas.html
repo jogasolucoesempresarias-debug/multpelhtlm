@@ -38,6 +38,8 @@
 
   .kpis { display:grid; grid-template-columns:repeat(5,1fr); gap:12px; margin-bottom:18px; }
   @media (max-width:1200px){ .kpis { grid-template-columns:repeat(3,1fr);} }
+  /* com o menu lateral aberto (228px) a área útil é menor que a janela: o corte vem antes */
+  @media (max-width:1428px){ html.com-nav:not(.nav-recolhida) .kpis { grid-template-columns:repeat(3,1fr);} }
   @media (max-width:700px){ .kpis { grid-template-columns:repeat(2,1fr);} }
   @media (max-width:460px){ .kpis { grid-template-columns:1fr;} .dashboard { padding:16px; } }
   .kpi { background:var(--surface); border:1px solid var(--border); border-radius:12px; padding:16px 18px; position:relative; overflow:hidden; }

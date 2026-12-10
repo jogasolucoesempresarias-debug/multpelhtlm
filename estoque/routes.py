@@ -4121,8 +4121,8 @@ _PDF_COLS["falta_venda"] = [
     ("codprod", "Cód", "text"), ("descricao", "Produto", "text", 40), ("fornecedor", "Fornecedor", "text", 22),
     ("disp_venda", "Disp. venda", "int"), ("cob_venda", "Cob.(d)", "num"),
     ("disp_origem", "No depósito", "int"),
-    ("transferir_cx", "Transferir (cx)", "int"), ("transferir_un_sem_fator", "Transferir (un)", "int"),
-    ("cob_venda_apos", "Cob. após (d)", "num"), ("previsao_entrega", "Compra chega", "date")]
+    ("transferir_cx", "Transf. cx", "int"), ("transferir_un_sem_fator", "Transf. un", "int"),
+    ("cob_venda_apos", "Cob. após", "num"), ("previsao_entrega", "Compra chega", "date")]
 
 _PDF_TITULO = {"falta_venda": f"Falta na filial de venda — transferir do depósito "
                               f"(abaixo de {FALTA_VENDA_GATILHO} dias, repor até {FALTA_VENDA_ALVO})",

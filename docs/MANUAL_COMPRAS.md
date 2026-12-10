@@ -1,6 +1,13 @@
 # Manual do Módulo GESTÃO DE ESTOQUE — JOGA Analytics
 
-**Versão 5.0 · Atualizado em 06/10/2026 · Base de conhecimento do agente de IA de dúvidas.**
+**Versão 5.1 · Atualizado em 10/12/2026 · Base de conhecimento do agente de IA de dúvidas.**
+
+> **O que mudou na v5.1 (10/12/2026):** as abas viraram um **menu lateral** (§7); **Meta de
+> ruptura** julga pela **média do mês**, não pelo retrato de agora (§5.19, §7.3); **dias sem venda**
+> contam da última **VENDA**, não da última saída de qualquer tipo (§5.14); os **cards da Cobertura**
+> passaram a seguir os filtros "Entrou nos últimos dias" e "Pedido em aberto" (§7.9); a tela avisa
+> quando o BI atualiza (§4); e o Estoque zerado ganhou a lista **Falta na Matriz** — item zerado
+> no balcão com saldo no depósito, com quanto transferir (§3, §7.6, §11).
 
 > **O que mudou desde a v4.0 (19/08/2026):** aba nova **Performance** (nota do comprador, §7.4.1);
 > **régua OFICIAL** dos ⚙ Parâmetros — sai do navegador (§2, §9); **consumo de produção** (rotina
@@ -104,6 +111,12 @@ em si é só **3 e 5** no Atacado.
 ⚠️ **Ao conferir com relatórios do ERP, iguale a filial.** Vários relatórios do Winthor (ex.: o
 111) saem com **todas** as filiais, enquanto a tela usa a unidade selecionada.
 
+⚠️ **No Atacado, o estoque é a SOMA da 3 com a 5** — e o vendedor só vende pela **3** (a Matriz;
+o que o Telemarketing e a filial 8 faturam também sai fisicamente da 3). Por isso um item pode
+estar zerado no balcão e aparecer com estoque no painel, porque o saldo está no Depósito. Esse caso
+tem lista própria: **Falta na Matriz**, na aba Estoque zerado (§7.6). Para ver um item só, o bloco
+**Estoque por filial** do 360° do produto (§8.1) mostra cada filial.
+
 ---
 
 ## 4. Barra de filtros (vale para o painel inteiro)
@@ -126,6 +139,11 @@ em si é só **3 e 5** no Atacado.
 - o **ciclo de compras** *não segue* (é sempre 12m — §5.20);
 - o **crescimento AA da aba Fornecedores** *não responde aos filtros de recorte* (§5.21);
 - a **Meta de ruptura** *não responde a nenhum filtro do topo* (§7.3).
+
+**"⟳ BI atualizou — recarregar"** (11/2026): com a tela aberta, o painel pergunta a cada 5 minutos
+a hora da última atualização do BI. Quando muda, aparece o aviso para recarregar — a tabela é a
+foto do momento em que a tela abriu. O 360° de um produto (§8.1) já busca o dado novo e atualiza a
+linha do item na tabela.
 
 ---
 
@@ -312,7 +330,16 @@ custo (com imposto)** e já **descontando o já-pedido**.
 
 ### 5.14 Ruptura, Parado e Dias sem venda
 - **Ruptura (critério oficial)** = **disponível ≤ 0 E giro > 0** (vende, mas acabou).
-- **Dias sem venda** = dias desde a última saída (`DTULTSAIDA`).
+- **Dias sem venda** = dias desde a última **VENDA** (25/11/2026; antes era a última SAÍDA de
+  qualquer tipo, `DTULTSAIDA`). Uma transferência, ajuste ou bonificação **não** zera mais o relógio:
+  item sem venda há meses com uma saída ontem deixava de aparecer no Parado como se tivesse "saído
+  ontem". Item que só se move por **consumo de produção** (ex.: bobina da indústria, que não vende)
+  segue contando pela última saída. O histórico de vendas começa em 02/01/2024: item com saída mas
+  sem venda nesse histórico cai no 121+ (nunca em "nunca vendeu"). Se o BI de vendas estiver fora,
+  a tela volta a usar a última saída.
+  ⚠️ **Não reabrir:** contar pela ENTRADA (zerar o relógio quando a compra chega) foi medido e
+  descartado pelo João — triplicava os "Novos" e escondia capital parado. A régua é a última venda,
+  e o que chegou agora vai para os cards Novos / Recém-chegados.
 - **Dias sem entrada** = dias desde a última entrada (`DTULTENT`). Serve para separar **estoque
   velho parado** de **compra recente errada** — pedido do diretor 07/2026. *Exemplo real:* cód.
   69174, entrada há 243d, saída há 15d, cobertura 753d → **estoque velho**, não compra ruim.
@@ -445,6 +472,16 @@ Fora da meta = QUALQUER uma das três curvas estourar o seu limite
 - Base **fixa de 90 dias** para apurar a curva; **o placar não responde aos filtros do topo** —
   meta que muda de valor conforme o filtro não é meta.
 - A célula mostra o **% e o absoluto** (`3/150`): 2% sobre base pequena vira 1 item.
+- **Quem decide é a MÉDIA DO MÊS** (24/11/2026, pedido do João: *"trazer o registro diário da
+  ruptura e colocar a média do período no card"*). Cada card e cada célula mostram a **média** em
+  destaque (seletor: **mês atual | mês anterior**) e o número de **agora** embaixo. A média é
+  **simples dos % diários** da foto diária (cada dia fotografado pesa igual; dia sem foto não
+  entra), e o comprador de cada dia é o **da foto daquele dia**. Comprador sem nenhuma foto no
+  período sai **"Sem foto no período"** (neutro, fora da contagem). Sem foto nenhuma, o placar
+  volta a julgar pelo número de agora e avisa. O registro dia a dia fica na Evolução (§7.4),
+  colunas **S/ ped. A/B/C**.
+- ⚠️ **A Performance do comprador (§7.4.1) NÃO mudou**: o indicador de ruptura dela continua sendo
+  a ruptura REAL. A média vale só para o placar da meta.
 - ⚠️ **Separar A/B/C afrouxa o placar sem ninguém mexer na operação** (era A 2% × B+C 5%): os
   itens C que estouravam o teto do bloco passaram a ter orçamento próprio. Compare antes×depois
   uma vez, senão parece ganho operacional.
@@ -587,6 +624,15 @@ dinheiro).
 
 **Visão · Comprar · Pedidos · Estoque · Análise**
 
+**As abas ficam no MENU LATERAL** (desde 12/2026), um grupo embaixo do outro — antes eram duas
+fileiras de abas no topo. Clicar no item é o mesmo que clicar na aba antiga (limpa os filtros
+próprios da tela, como antes), e o item da tela aberta fica aceso, inclusive quando se chega a ela
+pelo clique num card. O botão **«** recolhe o menu numa faixa de ícones (o navegador lembra);
+em tela estreita fica só a faixa. No rodapé do menu: perfil, nome, **tema** e **Sair**; o
+**Admin** fica no grupo Administração (só admin). A barra do topo continua com **Unidade**,
+**Comprador**, o seletor de área e os filtros. Se a tela ainda mostra as abas antigas no topo, é
+cache do navegador: **Ctrl+F5**.
+
 | Grupo | Abas |
 |---|---|
 | **Visão** | Cockpit · Painel gerencial · Meta de ruptura · **Performance** · **Evolução do estoque** *(só ADM)* |
@@ -627,6 +673,8 @@ Placar da meta por comprador, **uma meta por curva** (§5.19).
   Cada célula mostra `%` + `(sem pedido / total)`.
 - **Escopo fixo:** unidade atual, curva apurada sobre 90 dias, **sem responder aos filtros do
   topo**. Para investigar item a item, use **Estoque → Ruptura**.
+- **Média do mês × agora** (24/11/2026): o número grande é a **média do mês** escolhido (mês atual
+  ou anterior) e é ele que decide dentro/acima da meta; o número de agora fica embaixo (§5.19).
 
 ### 7.4 Evolução do estoque (Visão) — **restrita ao ADM**
 
@@ -790,6 +838,32 @@ Todos os produtos com estoque gerencial ≤ 0 (inclusive negativos).
   uma faixa com o total de itens e quantos têm pedido (aba) ou quantos estão atrasados (vendas), e a
   coluna Fornecedor sai da tabela, porque o nome já está na faixa. Dentro do fornecedor, a chegada
   mais próxima vem primeiro.
+- **Falta na Matriz** (08/12/2026, pedido do João Victor: *"os vendedores só conseguem vender pela
+  filial 3, porém a logística recebe pela 3 e pela 5"*). Segunda lista da aba: acima da tabela há
+  dois botões, **Zerados / negativos (N)** e **Falta na Matriz (N)**. Os cards de cima são os mesmos
+  nas duas; só a tabela troca.
+  - **Para que serve:** no Atacado o estoque é a soma da 3 com a 5 (§3). O item zerado na 3 com
+    saldo no Depósito **não aparece como zerado** em nenhuma tela — o vendedor não tem o que vender
+    e o painel diz que tem. A lista mostra esses itens e quanto transferir.
+  - **Entra na lista:** item com giro, **menos de 15 dias** de cobertura na Matriz (zerado incluso)
+    e saldo disponível no Depósito.
+  - **Colunas:** Cód · Produto · Fornecedor · ABC · **Na Matriz** · **Cob. venda** · **No
+    Depósito** · Giro/mês · **Transferir** · **Cob. após** · Já ped. · Previsão.
+  - **Na Matriz** = disponível do Atacado − disponível do Depósito (mesma régua do card: gerencial −
+    avaria − reserva). **Cob. venda** = esse disponível ÷ o giro do **Atacado inteiro** — o giro da
+    3 já inclui o que o Telemarketing e a filial 8 faturam, que sai fisicamente da 3.
+  - **Transferir** = o que leva a Matriz a **30 dias**, em **caixas fechadas**, sem passar do saldo
+    do Depósito. Menos de uma caixa no Depósito (ou item sem fator de caixa) → em unidades.
+    **"tudo"** = o Depósito não tem o suficiente para os 30 dias; vai tudo o que há lá.
+  - ⚠️ **Pedido de compra em aberto NÃO diminui a transferência** — decisão do João: o Depósito sai
+    primeiro, porque é o estoque mais antigo. O pedido e a previsão aparecem ao lado, só como
+    informação.
+  - Ordem: do mais perto de zerar para o mais folgado. **Excel/PDF** da própria lista (feito para a
+    logística, que faz a transferência) e relatório no e-mail diário (§11). O filtro de status da
+    aba não vale nesta lista.
+  - Só existe na unidade **Atacado** (a única com depósito). 15 e 30 dias são configuráveis no
+    servidor (`FALTA_VENDA_GATILHO_DIAS` / `FALTA_VENDA_ALVO_DIAS`). Se o saldo do Depósito não puder
+    ser lido na hora, o botão fica apagado com aviso — nunca uma lista vazia.
 
 ### 7.7 Plano reposição / DRP (Comprar)
 Grade **semanal** de um produto: projeta o saldo semana a semana (12 semanas), gera **pedidos
@@ -825,6 +899,10 @@ Meta de compras do mês × realizado (§5.17).
 ### 7.9 Cobertura (Estoque)
 Distribuição do capital por faixa de cobertura (métrica oficial, §5.3).
 - **Cards por faixa** (0-30 … 121+) com valor de estoque + gráfico + visão "por comprador".
+  Desde 11/2026 os **cards e o gráfico somam o recorte da tela**: respondem a **"Entrou nos últimos
+  (dias)"** e a **"Pedido em aberto"**, como a tabela. A única coisa que eles ignoram é a **faixa
+  marcada** — os cards são o próprio seletor de faixa, e se respondessem a ela as outras faixas
+  zerariam. (Antes somavam o estoque inteiro e não batiam com a tabela filtrada.)
 - **Filtro de faixa multi-seleção.** No **121+** há sub-filtro **"sem giro × excesso real"** —
   separa estoque morto (liquidar) de cobertura alta (reduzir compra).
 - **Colunas:** Cód · Produto · Fornecedor · ABC · Comprador · Disp. · Disp. cx · Valor estoque ·
@@ -859,9 +937,11 @@ Itens com estoque e **≥15 dias** parados. **Reconciliado com a Cobertura:** as
   lista a partir de 15 dias; para mandar só o capital parado, marque as faixas 61–90, 91–120 e 121+
   antes de exportar. Estoque em caixas = disponível ÷ fator (a régua do "Disp. cx"); item sem fator
   sai em unidades, numa coluna à parte.
-- **Colunas:** Cód · Produto · Fornecedor · ABC · Última venda · **Dias parado** · **Chegou há** ·
-  Disp. · Disp. cx · Valor · Saída (recente ≤30d / média ≤90d / antiga >90d) · Faixa ·
-  **Ação** (plano).
+- **Colunas:** Cód · Produto · Fornecedor · ABC · **Dias parado** · **Chegou há** · Disp. · Valor ·
+  Saída (recente ≤30d / média ≤90d / antiga >90d) · **Ação** (plano). Desde 10/2026 a tabela cabe
+  sem rolagem lateral: a **data da última venda** aparece passando o mouse em "Dias parado"; **Disp.**
+  mostra unidades e caixas na mesma célula (`236 · 20 cx`); a coluna **Faixa** saiu (o card já diz);
+  o fornecedor aparece sem "LTDA/S.A./INDUSTRIA E COMERCIO DE" (nome completo no mouse).
   Em item novo, "Dias parado" mostra **"chegou há Xd"** em vez de "nunca" — dizer "nunca" ao lado
   de um card que acabou de chamá-lo de recém-chegado era contradição na mesma linha.
 
@@ -1363,7 +1443,7 @@ trava contra valores absurdos (zero ou negativo apenas esvaziariam um card — e
 
 ## 11. Relatórios por e-mail (Compras)
 
-- **16 relatórios**, todos com PDF + XLSX prontos. Catálogo **único** em
+- **17 relatórios**, todos com PDF + XLSX prontos. Catálogo **único** em
   `estoque/relatorios.py` — Admin e cron leem do mesmo lugar (evita "aparece no Admin mas o cron
   não sabe gerar").
 - **Regra de corte:** só entra tela em formato de **tabela**. Painéis (Cockpit, Painel gerencial,
@@ -1373,7 +1453,7 @@ trava contra valores absurdos (zero ou negativo apenas esvaziariam um card — e
 
 | Grupo | Relatórios |
 |---|---|
-| **Comprar** | Abastecimento (o que comprar) · Estoque zerado · Cobertura · Ruptura por comprador |
+| **Comprar** | Abastecimento (o que comprar) · Estoque zerado · Cobertura · Ruptura por comprador · **Falta na filial de venda (transferir)** |
 | **Risco** | Estoque parado · Validade (FEFO) · Vencidos (perda realizada) |
 | **Análise** | Desempenho comercial · Compras × Vendas · Fornecedores · Compradores · Produtos · ABC-XYZ · Qualidade da base |
 | **Ocupação** | Conferência de endereços · Vagas vazias |
@@ -1405,6 +1485,16 @@ trava contra valores absurdos (zero ou negativo apenas esvaziariam um card — e
   neste mês, ele aparece como ruptura.
 - **"A curva ABC muda quando troco o período de venda?"** Sim — é o ABC do faturamento do período
   (§5.10). Já a **venda perdida não muda** (janela fixa de 3m, §5.11).
+- **"O vendedor diz que o item acabou, mas o painel mostra estoque."** No Atacado o estoque é a
+  soma da Matriz (3) com o Depósito (5), e a venda sai só da 3. Veja a lista **Falta na Matriz** na
+  aba Estoque zerado: ela mostra o item zerado na 3 com saldo na 5 e quanto transferir (§7.6).
+- **"Por que a Falta na Matriz manda transferir se já tem compra chegando?"** De propósito: o
+  Depósito sai primeiro, porque é o estoque mais antigo. A compra aparece ao lado (§7.6).
+- **"O item saiu ontem e continua no Parado."** Saída não é venda: transferência, ajuste ou
+  bonificação não zeram os dias sem venda (§5.14).
+- **"A Meta de ruptura diz 'acima' mas hoje está dentro."** Quem decide é a **média do mês**; o
+  número de agora fica embaixo, só de referência (§5.19).
+- **"Cadê as abas?"** No **menu lateral** (§7). Recolhido, mostra só ícones; o botão **»** abre.
 
 ### Compra e valores
 - **"Por que a sugestão é menor que o buraco do estoque?"** Porque ela **desconta o já-pedido em

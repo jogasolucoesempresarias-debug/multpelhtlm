@@ -450,6 +450,10 @@ relatórios de Compras o usuário recebe por email) · `tema` (`escuro`|`claro`,
       ninguém além de quem transferiu registrou nada e o cliente não comprou.
     - Gate: `tests/test_tratativas.py`. ⚠️ QA local sem Redis: cada leitura de cache espera o timeout
       (rota de minutos) — trocar `server._R` **e** `server._R_LOGIN` por fakeredis.
+    - **Demo:** `_seed_demo/seed_tratativas_demo.py` gera as tratativas sintéticas (sem elas a página
+      abre vazia na apresentação). ⚠️ O bootstrap só o roda em demo NOVA — na demo já no ar, rodar uma
+      vez no container: `DEMO_SEED=1 python -X utf8 _seed_demo/seed_tratativas_demo.py`
+      (detalhes em `_seed_demo/HANDOFF.md`). Gate: `tests/test_seed_tratativas_demo.py`.
   - **Performance Comercial** (`/performance`, `performance_comercial.py`): nota 0–10 do mês fechado,
     pesos do cliente (Rentab 35 · Cobertura 25 · Mix 20 · Receita 10 · Frequência 10) editáveis no
     Admin **por competência**. Rentab/receita/mix = % de atingimento da meta do Metas (absoluto mede
@@ -1093,6 +1097,12 @@ item da tela que mede ruptura — e os fallbacks de giro do `core` (`giro_novo_i
 - O texto do 360° dizia "item novo, menos de 3 meses de casa" para todo giro do fallback; agora
   não afirma o motivo (pode ser item novo ou que ficou sem vender).
   Gate: `tests/test_snapshot_venda_no_mes.py`.
+
+🩹 **Cards da Cobertura fora do recorte da tela** (11/2026). Os cards de faixa e o gráfico somavam o
+estoque inteiro; só a tabela e o "Por comprador" respondiam a **"Entrou nos últimos (dias)"** e a
+**"Pedido em aberto"** — o card dizia um número e a tabela filtrada, outro. Hoje os cards somam o
+recorte da tela e ignoram **só a faixa marcada** (eles são o seletor de faixa: se respondessem a
+ela, as outras faixas zerariam). Gate: `tests/test_cobertura_cards_recorte.py`.
 
 **Aba Verbas — a página inteira fala UMA janela** (08/2026). O rodapé da aba sempre prometeu
 "negociado/aplicado = últimos 12 meses · saldo = posição atual", mas dois elementos não cumpriam.
@@ -2361,15 +2371,23 @@ Devolução por **DTENT** (dia que entrou no estoque). Validado: Sup AFONSO ES-S
 4. **URLs do `estoque.js` são absolutas com `/estoque/...`** — nunca `/api/...` (cairia no Comercial → 404).
 5. **Checagem de API usa `'/api/' in path`, não `startswith`** — por causa de `/estoque/api/...`.
 6. **Não editar `MultpelEstoque/`** (repo congelado) nem publicar em `:latest` sem intenção.
-7. **5 testes falham, todos pré-existentes** e **nenhum** é regressão. São **3 por fixture de
-   data** (radar/mix/cohort) e **2 em `test_ia_timeout.py`**, estes últimos medidos em 09/2026
-   contra a árvore limpa (`git stash`) — falham com e sem qualquer mudança.
+7. **Falhas pré-existentes — nenhuma é regressão** (medido em 08/12/2026 numa máquina Windows:
+   rodada cheia **1.517 passam / 10 falham / 3 erros**). Numa worktree limpa do HEAD falham as
+   mesmas **8**: **3 por fixture de data** (radar/mix/cohort); o
+   `test_endpoints_gerencial.py::test_supervisor_ve_apenas_suas_areas`, cuja fixture tem venda em
+   2025-11-05 e saiu da janela de 365 dias; o
+   `test_estoque_por_filial.py::test_item_em_RUPTURA_tem_cobertura_zero_e_nao_infinita`, que lê o
+   "∞" do Node na codificação do console do Windows (ambiente, não código); e **3 que precisam do
+   pacote `openai`** (`test_ia_comercial::test_chat_com_consulta_e_teto_de_3` e os 2 do
+   `test_ia_timeout.py`) — o `.venv` local não o tem instalado. As outras 5 falhas/erros da rodada
+   cheia **passam isoladas** (acoplamento entre testes, ver abaixo).
+   Medição anterior (06/11/2026): 1.407 passam / 4 falham.
    ⚠️ **Antes de acusar um teste de novo, rode-o ISOLADO e depois com `git stash`.** Em 09/2026 o
    `test_carteira_export_nome::test_pdf_quatro_filtros_concatenam` falhou numa rodada cheia,
    passou isolado nas duas árvores e **sumiu na rodada seguinte, sem nenhuma mudança** — é o
    acoplamento entre testes que esta seção já descreve, não defeito. Falha que muda de lugar é
    sintoma de ambiente; falha que fica é regressão.
-   O baseline é **968 passam / 5 falham**. As 2 do `test_provider_estoque` que constavam aqui
+   O baseline antigo (09/2026) era **968 passam / 5 falham**. As 2 do `test_provider_estoque` que constavam aqui
    como dependência de ambiente eram, na verdade, o bug de ancoragem de data (armadilha nº 17).
 8. **Verificação visual de tema não confia em captura** das telas de dados (Power BI muda o conteúdo
    entre capturas) — comparar cor computada (`getComputedStyle`), não pixels.
@@ -2433,6 +2451,33 @@ Devolução por **DTENT** (dia que entrou no estoque). Validado: Sup AFONSO ES-S
     despeja o payload inteiro em cada dia da série, e uma lista de 1.100 lotes no payload viraria
     megabytes na API da Evolução sem erro nenhum. Tabela própria também é dado PRIMÁRIO: o
     `rebuild_rollup` nunca a toca.
+
+### Power BI do cliente: limite por consulta e atualização (medido em 06/11/2026)
+24. **O dataset RCA tem teto de memória POR CONSULTA (~1,33 GB).** Em 06/11 o relatório do próprio
+    cliente (VENDA RCA, jan–jul) parou com "Recursos Excedidos" (1.346 MB usados × 1.331 MB de
+    limite). Pela API o erro volta como **HTTP 400** com `Resource Governance: This query uses more
+    memory than the configured limit` — não é o corte calado de 15 MB (esse vem em
+    `results[0].error` com HTTP 200). O `run_dax` levanta sem retry; loader com `try/except` degrada
+    para vazio, ou seja, **a tela zera em silêncio** em vez de avisar.
+    O que estoura é o **filtro de TABELA repetido por mês**: `ADDCOLUMNS(GENERATESERIES(1,7,1),
+    CALCULATE([VENDA LIQUIDA], FILTER(FATURAMENTO_VENDAS, ... MONTH(...)=[Value])))` passou do teto
+    em 8 s. A mesma pergunta com filtro de COLUNA (`SUMMARIZECOLUMNS(CALENDARIO[MES],
+    FILTER(ALL(CALENDARIO[DATA]), ...))`) roda em 1 s e bate no centavo com o relatório do
+    cliente. As `expr_venda_liquida_rca`/`expr_lucro_rca` usam `FILTER(FATURAMENTO_VENDAS,
+    ...)` e estão folgadas para **um** período (1,5 s); **não as repita mês a mês dentro de uma
+    consulta só** — quebre em uma consulta por mês ou agrupe por coluna. A medida mais cara do
+    modelo é `[TICKET MEDIO]` (AVERAGEX linha a linha): 11,7 s sozinha em jan–jul, 17,9 s por RCA.
+    A tabela de vendas cresce todo mês: o teto fica mais perto.
+25. **A atualização das 06:00 BRT do dataset RCA falha às vezes, e não é defeito do app.** O RCA
+    atualiza às 06:00, 12:00 e 15:00 BRT. A das 06:00 é a pesada (60–72 min contra ~25 das outras) e
+    falhou em **3 de 7 dias** (31/10, 02/11 e 05/11/2026) com `ORA-01013: o usuário solicitou o
+    cancelamento da operação atual` — a sessão Oracle é cancelada do lado do banco/gateway. Nesses
+    dias o Comercial mostra até ~12:30 o dado das 15:00 da véspera. O dataset de Estoque não teve
+    falha no mesmo período (24 de 24, ~14 min). **Dado velho de manhã: olhe o refresh history antes
+    de suspeitar do app** (`GET .../datasets/<id>/refreshes?$top=1000`, campo
+    `serviceExceptionJson`; a API só guarda as últimas ~20 do RCA). A correção é do lado do cliente:
+    tempo-limite do gateway/perfil Oracle, horário que não bata com rotina noturna do Winthor, ou
+    atualização incremental.
 
 ---
 

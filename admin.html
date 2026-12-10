@@ -620,7 +620,7 @@ function renderTabela() {
         <td class="cron-info">${cron}</td>
         <td>
           <button class="btn" onclick="abrirEdicao(${u.id})">Editar</button>
-          <button class="btn btn-success" onclick="enviarRelatorio(${u.id})" title="Enviar relatório de carteira (Comercial) por email agora">📧 Enviar</button>
+          <button class="btn btn-success" onclick="enviarRelatorio(${u.id})" title="Enviar relatório de carteira (Comercial) por email agora">📧 Carteira</button>
           ${(u.relatorios_estoque || []).length
               ? `<button class="btn btn-success" onclick="enviarRelatorioCompras(${u.id})" title="Enviar os relatórios de Gestão de Estoque marcados">📦 Estoque</button>`
               : ''}

@@ -163,6 +163,7 @@
     background: var(--surface, #111827); border: 1px solid var(--border, #1e293b);
     border-radius: 10px; padding: 6px; box-shadow: 0 10px 30px rgba(0,0,0,.45);
   }
+  .area-sw__menu--dir { left: auto; right: 0; }
   .area-sw__menu[hidden] { display: none; }
   .area-sw__item {
     display: block; padding: 9px 11px; border-radius: 7px; text-decoration: none;
@@ -406,6 +407,14 @@
       e.stopPropagation();
       menu.hidden = !menu.hidden;
       btn.setAttribute('aria-expanded', String(!menu.hidden));
+      // Botão encostado na borda direita (ex.: /admin): o menu abre para a esquerda em vez de
+      // vazar da tela e criar barra de rolagem horizontal.
+      if (!menu.hidden) {
+        menu.classList.remove('area-sw__menu--dir');
+        if (menu.getBoundingClientRect().right > document.documentElement.clientWidth - 8) {
+          menu.classList.add('area-sw__menu--dir');
+        }
+      }
     });
     document.addEventListener('click', fechar);
     document.addEventListener('keydown', e => { if (e.key === 'Escape') fechar(); });

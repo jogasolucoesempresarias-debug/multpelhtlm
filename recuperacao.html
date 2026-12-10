@@ -58,6 +58,10 @@
   .card h3 { font-size:.72rem; font-weight:600; color:var(--text-dim); text-transform:uppercase; letter-spacing:.05em; margin-bottom:14px; }
   .grid2 { display:grid; grid-template-columns: 1fr 1.4fr; gap:18px; }
   @media (max-width:1280px){ .grid2 { grid-template-columns:1fr; } }  /* abaixo disso a ponte (5 caixas) não cabe em meia tela */
+  /* O menu lateral come a largura (228px aberto, 60px recolhido): o corte acima é da JANELA,
+     então com o menu ele precisa vir antes, senão a ponte espreme numa tela de 1366px. */
+  @media (max-width:1508px){ html.com-nav:not(.nav-recolhida) .grid2 { grid-template-columns:1fr; } }
+  @media (max-width:1340px){ html.com-nav.nav-recolhida .grid2 { grid-template-columns:1fr; } }
 
   /* 5 colunas SEMPRE na mesma linha (a 5ª caía sozinha embaixo com flex-wrap); em tela de
      celular vira 2 colunas. minmax(0,1fr) deixa a coluna encolher abaixo do conteúdo. */

@@ -613,6 +613,11 @@ vendedor, janela móvel · Vendedores = base ativa 12m, atendidos POR ELE no mê
 
 ## 13. Rodada 05–06/10/2026 — ONDE PARAMOS (handoff para o próximo chat)
 
+> ✅ **Atualização de 10/12/2026:** o 13.2, o 13.3 e o 13.8 **foram commitados** em `716d026`
+> (08/10/2026) e estão na `main` — o texto abaixo, que os dá como "local, não commitado", ficou de
+> antes. Documentados nos manuais em 10/12/2026 (`MANUAL_COMERCIAL.md` v4.2 §6.2, §17.1, §18.1;
+> `MANUAL_COMPRAS.md` v5.1 §7.10).
+
 > **Estado:** tudo abaixo está na `main` e **em produção** até `7b23034` (o deploy foi confirmado
 > pelo print do Gabriel: clique no vendedor funcionando na Evolução). **Única coisa local, não
 > commitada:** a correção do "saldo zero" (item 13.3). Tudo tem teste; suíte completa em
@@ -638,13 +643,13 @@ Análise crítica já feita e combinada como desenho (não implementado):
   valor" do Gerencial; o João circulou só o de saldo).
 O Gabriel vai esperar o João olhar a aba e juntar com o que mais ele pedir.
 
-### 13.3 Local, NÃO commitado
+### 13.3 Local, NÃO commitado *(→ commitado em `716d026`)*
 **Saldo zero vira traço cinza** no gráfico de saldo da Evolução (`minBarLength:3`, cinza quando
 `x.saldo === 0`). Origem: IGOR #? em 12/25 (8−8) e 08/26 (13−13) aparecia como buraco e parecia dado
 faltando. Arquivos: `evolucao.html` + `test_saldo_zero_aparece_no_grafico` em
 `tests/test_evolucao_carteira.py`. Commitar junto com o 13.2.
 
-### 13.8 Lote de 08/10/2026 — implementado LOCAL (não commitado), junto com o 13.2 e o 13.3
+### 13.8 Lote de 08/10/2026 — implementado LOCAL (não commitado), junto com o 13.2 e o 13.3 *(→ commitado em `716d026`)*
 1. **Botão Clientes | R$/mês na Evolução** (o 13.2, João reforçou: *"o de receita é tão ou mais
    importante"*). Troca gráfico + card + coluna de saldo da tabela; `saldo_medio_valor` no
    `_periodo`/`delta`; cache `evolucao:…:v3`; `?modo=valor` na URL; balão traz os dois números; a

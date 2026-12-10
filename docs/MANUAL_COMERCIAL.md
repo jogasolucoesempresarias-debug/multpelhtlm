@@ -1,10 +1,10 @@
 # Manual do Módulo COMERCIAL — JOGA Analytics
 
-**Versão 4.1 · Atualizado em 17/11/2026 · Base de conhecimento do agente de IA de dúvidas.**
+**Versão 4.2 · Atualizado em 10/12/2026 · Base de conhecimento do agente de IA de dúvidas.**
 
 > **Escopo:** este manual cobre o **módulo Comercial** (Dashboard, Carteira, Vendedores, Categorias,
-> Curva ABC, Mix, Radar, Tendências, Metas, Gerencial, Recuperação, Performance, Evolução, Plano de
-> ação, Agente de IA) e a **plataforma comum** (login, áreas, tema, cache, e-mails, Admin). O
+> Curva ABC, Mix, Radar, Tendências, Metas, Gerencial, Recuperação, Tratativas, Performance, Evolução,
+> Plano de ação, Agente de IA) e a **plataforma comum** (login, áreas, tema, cache, e-mails, Admin). O
 > **módulo Gestão de Estoque** (antigo "Compras") tem manual próprio: **`docs/MANUAL_COMPRAS.md`** —
 > pergunta sobre estoque, ruptura, pedido de compra, validade, orçamento de compras ou fornecedor vai
 > para lá.
@@ -29,6 +29,13 @@
 > comercial da cobertura, o piso da Recuperação e o período padrão do Mix. Os exports (CSV/PDF) do
 > Mix, do Radar e do Próximo Pedido ganharam a **Situação** e o **ciclo**, e no PDF o texto longo
 > (cliente, cidade, departamento) **quebra linha dentro da coluna** em vez de invadir a do lado.
+>
+> **O que mudou na v4.2 (10/12/2026):** página nova **Tratativas** (§18.3) — o histórico do plano
+> de ação visto pelo líder: ritmo, conversão, retornos vencidos e transferências sem dono. A
+> navegação passou para um **menu lateral** em grupos (§1.2), recolhível; nome, perfil, tema e Sair
+> ficam no rodapé dele (§2.2, §2.3). Entram também dois recursos que já estavam no ar desde 10/2026
+> e não estavam aqui: o status **Pedido feito** do plano de ação (§18.1, §6.2) e o botão
+> **Clientes | R$/mês** da Evolução (§17.1).
 >
 > **Regra de precedência:** quando o comportamento observado divergir deste manual, **o código
 > manda**. Fontes da verdade: `server.py` (rotas/DAX), e os módulos puros `rfm.py`, `cohort.py`,
@@ -87,6 +94,14 @@ A **Administração** é um terceiro lugar neutro — não pertence a nenhum dos
 
 ### 1.2 Mapa das páginas do Comercial
 
+**O menu fica na lateral esquerda** (desde 12/2026), em grupos: **Vendas** (Dashboard, Metas,
+Carteira, Vendedores, Performance) · **Análises** (Categorias, Curva ABC, Mix, Radar, Tendências) ·
+**Gestão da carteira** (Gerencial, Recuperação, Tratativas, Evolução) · **Administração** (só
+admin). O botão **«** recolhe o menu numa faixa de ícones (passe o mouse no ícone para ver o nome);
+o navegador lembra a escolha. Em tela estreita (tablet) o menu fica sempre só com os ícones. O item
+da tela aberta fica aceso — no cockpit de um vendedor (`/vendedor/<cod>`), acende **Vendedores**.
+Vendedor não vê o item Vendedores.
+
 | Menu | Rota | Pergunta que responde | Seção |
 |---|---|---|---|
 | Dashboard | `/` | Como está o mês? | §5 |
@@ -100,6 +115,7 @@ A **Administração** é um terceiro lugar neutro — não pertence a nenhum dos
 | Metas | `/metas` | Estamos batendo a meta? | §13 |
 | Gerencial | `/gerencial` | A carteira está sendo atendida? | §14 |
 | Recuperação | `/recuperacao` | Quanto está em risco, quanto voltou, quem trouxe de volta? | §15 |
+| Tratativas | `/tratativas` | O time está tratando os clientes, e o que foi tratado voltou a comprar? | §18.3 |
 | Performance | `/performance` | Qual a nota de cada vendedor no mês fechado? | §16 |
 | Evolução | `/evolucao` | A carteira está melhorando mês a mês? | §17 |
 | *(oculta, admin)* | `/uso` | Quem está usando a ferramenta? | §20.4 |
@@ -132,11 +148,12 @@ O usuário loga uma vez. O que ele enxerga é a **interseção** de duas coisas:
 
 Tela de escolha entre **Comercial** e **Gestão de Estoque**, mais uma faixa para a **Administração**
 (só para admin). Um **seletor de área fixo no topo** de todas as páginas troca entre os dois sem
-voltar ao portal. Dá para **fixar** uma área como padrão (grava em `area_padrao`).
+voltar ao portal. (O menu de páginas fica na lateral — §1.2; o seletor de área continua no topo.) Dá para **fixar** uma área como padrão (grava em `area_padrao`).
 
 ### 2.3 Tema claro/escuro
 
-- Botão **☀️/🌙** no cabeçalho. **Padrão escuro** (o claro é opt-in).
+- Botão **☀️/🌙** no **rodapé do menu lateral**, ao lado do **Sair** (logo acima ficam o perfil e o
+  nome de quem está logado). **Padrão escuro** (o claro é opt-in).
 - Persiste em **duas camadas**: `localStorage` (aplica sem piscar) **e** banco (coluna `tema`),
   então o tema **segue a pessoa entre máquinas**. No carregamento, **o banco vence**.
 - Toda cor vive em `static/tema.css`; o claro é validado em contraste **WCAG AA**.
@@ -475,8 +492,10 @@ Previsão de recompra = **última compra + ciclo pessoal** (§4.8).
 - **Status** pela régua única (§3.3): No prazo · **Atenção** (antes "Normal") · **Atrasado** (antes
   "Atenção") · **Parou** (antes "Urgente"). Só o nome mudou; os cortes (1×/2×/3×) são os mesmos.
 - **Cards:** A ligar hoje · Próximos 7 dias · Vencido +15 dias · Receita perdida acumulada ·
-  **Com tratativa X de N** (clique = só os sem tratativa) · **⏰ Retornos p/ hoje** (quando houver).
-- **Filtros:** Time, Vendedor, Busca, **Tratativa** (com / sem plano registrado).
+  **Com tratativa X de N** (clique = só os sem tratativa) · **⏰ Retornos p/ hoje** (quando houver) ·
+  **🧾 Aguardando faturar** e **🧾 Pedido não faturou** (quando houver — §18.1, "Pedido feito").
+- **Filtros:** Time, Vendedor, Busca, **Tratativa** (com / sem plano registrado / **Pedido feito ·
+  aguardando faturar**).
 - **Ordenação:** por **prioridade** (valor mensal × quão vencido está). **Retorno agendado para
   hoje (ou atrasado) aparece EM DESTAQUE no topo**, mesmo fora da previsão do ciclo.
 - **Coluna Plano:** o selo do plano de ação do cliente (§18.1) — clique para registrar a ligação.
@@ -1023,7 +1042,14 @@ cada vendedor?" (10/2026: o histórico de performance que a Gestão de Estoque t
 - **Cards:** cobertura do último mês · % em risco · saldo médio por mês · **em risco no fim**
   (clientes e R$/mês).
 - **Gráficos:** cobertura mês a mês e saldo de recuperação mês a mês (verde positivo / vermelho
-  negativo), com uma linha marcando **08/2026**, o início do uso registrado da plataforma.
+  negativo; saldo **zero** = traço cinza, não buraco), com uma linha marcando **08/2026**, o início
+  do uso registrado da plataforma.
+- **Botão Clientes | R$/mês** no gráfico de saldo (10/2026, pedido do João: *"o de receita é tão
+  ou mais importante"*): troca **juntos** o gráfico de saldo, o card de saldo e a coluna de saldo da
+  tabela. Em R$/mês o número é o **valor mensal** dos clientes (venda 12 meses até a última compra
+  ÷ 12), **não o faturamento do mês** — numa carteira pequena um cliente grande decide o mês. Cada
+  número tem a cor do **próprio** sinal (clientes e R$ podem discordar no mesmo mês). O gráfico de
+  cobertura não tem o botão. A escolha fica na URL (`?modo=valor`).
 - **Seletor "Comparar"** (04/11/2026, pedido do João: "de um mês para o outro, igual aos cards"),
   vale para os cards e a tabela juntos:
   - **Mês anterior** (padrão): último mês fechado × o anterior (ex.: 09/26 × 10/26). ⚠️ Oscila 2 a 4
@@ -1068,8 +1094,14 @@ histórico das ações.
 
 - **Onde aparece:** coluna **Plano** do Próximo Pedido (§6.2), das listas da Recuperação (§15.8) e na
   ficha do cliente (§18.2). O selo mostra o último registro (ex.: "↪ Transferir · 05/10/2026 (2)").
-- **6 status de um toque:** Ligação feita · Sem contato · Retorno agendado · Pedido prometido · Não
-  compra mais · Transferir. **Descrição opcional** (até 500 caracteres).
+- **7 status de um toque:** Ligação feita · Sem contato · Retorno agendado · Pedido prometido ·
+  **Pedido feito** · Não compra mais · Transferir. **Descrição opcional** (até 500 caracteres).
+- **Pedido feito** (08/10/2026, pedido do João: *"tem rota que leva tipo 3 dias para ser
+  faturada"*): o vendedor tirou o pedido, mas a nota ainda não saiu. Por até **5 dias** o cliente
+  **sai de todas as janelas e cards** do Próximo Pedido e aparece no card **🧾 Aguardando faturar**.
+  Passou de 5 dias sem nota, ele **volta em destaque no topo de "A ligar hoje"** (card **🧾 Pedido
+  não faturou**) — pedido travado em crédito ou corte não pode sumir da lista. Quando a nota sai,
+  o registro vai para os anteriores sozinho. A Recuperação também filtra por "Pedido feito".
 - **Datas:** só o **Retorno agendado** aceita (e exige) data futura; os outros aceitam até 60 dias
   para trás (esqueceu de anotar). **Retorno de hoje ou atrasado aparece em destaque** no topo do
   Próximo Pedido.
@@ -1090,6 +1122,45 @@ Abre de várias telas (Carteira, Dashboard, Recuperação…): **Indicadores** (
 comprar, ciclo pessoal, segmento), **histórico mensal (12m)**, **top departamentos (12m)** e o
 **plano de ação** do cliente. (Os top produtos a oferecer ficam no clique da linha do Próximo
 Pedido, §6.2.)
+
+### 18.3 Página: Tratativas (`/tratativas`) — o plano de ação visto pelo líder
+
+**Por que existe** (26/11/2026): o plano de ação (§18.1) guardava tudo, mas só se via cliente por
+cliente. O líder precisa saber **se o time está tratando** a carteira e **se o que foi tratado
+voltou a comprar**. A página não cria registro nenhum: lê os mesmos registros do §18.1.
+
+- **Controles:** Período **30 · 60 · 90 dias · tudo** (padrão **60**), **Time** e **Pessoa**. O
+  escopo é o da Carteira: cada um vê as tratativas dos clientes que pode ver (§21).
+- **Cards:**
+  - **Tratativas** — registros no período, com quantos clientes, pessoas e dias com registro;
+  - **Em clientes em risco** — % das tratativas feitas em cliente com **61+ dias** sem comprar;
+  - **Clientes tratados que compraram** — dos clientes que receberam uma **ação**, quantos compraram
+    em até **15 dias**;
+  - **Retornos sem nada** — retornos agendados que venceram sem registro nem compra desde então;
+  - **Transferências sem dono** — clique leva à lista.
+- **Gráficos:** **Ritmo** (tratativas e pessoas que registraram, por semana, 12 semanas) e
+  **Clientes tratados que compraram, por faixa de dias sem compra** (0–30 · 31–60 · 61–90 · 90+).
+- **Tabela Por pessoa:** registros, clientes, dias com registro, último registro, % em risco, a
+  distribuição por faixa, retornos, pedidos faturados e transferências sem dono. **Clicar na linha
+  filtra a página por aquela pessoa.**
+- **Listas:** retornos vencidos sem nada desde então · transferências sem dono · **últimas
+  tratativas** (busca por cliente, pessoa ou texto, e filtro de status).
+- **Linha do tempo do cliente:** clique num cliente para ver, em ordem, as tratativas, as **compras
+  dos últimos 12 meses** e as **trocas de vendedor**.
+
+**Como as contas são feitas (para não ler errado):**
+- **Conversão só das AÇÕES** (Ligação feita, Retorno agendado, Sem contato). "Pedido prometido" e
+  "Não compra mais" são **resultado**, não ação — contariam a favor ou contra sozinhos.
+- **Sempre por faixa de dias sem compra:** tratar cliente ativo converte quase tudo; tratar cliente
+  parado há meses converte pouco. Um % bruto por vendedor premiaria quem só trata quem já ia comprar.
+- **Janela de 15 dias** depois do registro. Registro que ainda não completou os 15 dias não entra na
+  conversão (ainda não dá para saber).
+- **"Comprou"** = a mesma base de compras da Recuperação (§15).
+- **O dia que vale é o dia em que o registro foi FEITO**, não a data da ação informada (que aceita
+  até 60 dias para trás). Dois cliques no mesmo minuto contam uma vez.
+- **Retorno cumprido** = houve registro ou compra até 1 dia depois da data marcada.
+- **Transferência sem dono** = ninguém além de quem transferiu registrou nada, e o cliente não
+  comprou.
 
 ---
 
@@ -1363,6 +1434,12 @@ O app roda de **Power BI OU Postgres** com o **mesmo código**, decidido por var
 - **"O plano do cliente sumiu."** Ele comprou: o acompanhamento zera e os registros vão para
   "acompanhamentos anteriores" (§18.1).
 - **"O horário do registro está 3 horas adiantado."** Era o fuso do banco; corrigido em 06/10/2026.
+- **"Como sei se o time está tratando os clientes?"** Página **Tratativas** (§18.3): ritmo por
+  semana, quem registrou, retornos vencidos e transferências sem dono.
+- **"Por que a conversão do vendedor X é tão alta/baixa?"** Compare **na mesma faixa de dias sem
+  compra** (gráfico e colunas da Tratativas): quem trata cliente ativo converte quase tudo (§18.3).
+- **"Por que meu registro de hoje não conta na conversão?"** A conversão espera os **15 dias** depois
+  do registro (§18.3).
 
 ### Acesso e configuração
 - **"Como mudo o limiar do alerta de cobertura?"** Admin → Cobertura de carteira → Limiar (%) (§20.1).
@@ -1372,6 +1449,9 @@ O app roda de **Power BI OU Postgres** com o **mesmo código**, decidido por var
   sistema; use o seletor de área ou o menu (§2.1).
 - **"Errei a senha e travou."** 5 erros → 15 min, depois 1 h, 4 h; o admin libera pelo botão
   **desbloquear** (§2.4).
+- **"Cadê o menu? Onde fica o Sair / o tema?"** O menu fica na **lateral esquerda**; recolhido, mostra
+  só os ícones (o botão **»** abre de novo). Tema e Sair ficam no rodapé dele (§1.2, §2.3). Se a tela
+  ainda mostra o menu antigo no topo, é cache do navegador: **Ctrl+F5**.
 
 ### Operação
 - **"A tela está lenta / dando erro."** Refresh do BI ou primeira carga do dia (§24.3).

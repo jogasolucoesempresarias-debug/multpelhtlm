@@ -126,6 +126,14 @@ nem `codprod` (grão=pedido) e a `pcpedi` está vazia. Coerente (mesmo mês/esco
 (meta = 0.95×realizado → atingimento ~105%). **Trava:** exige `DEMO_SEED=1` e RECUSA se `DB_NAME=='multpel_db'`
 (produção). Sem seed, o painel mostra só o realizado (fallback). Não é pré-requisito dos gates.
 
+**Seeder de tratativas da demo** (11/2026): `_seed_demo/seed_tratativas_demo.py` grava ~8 semanas de
+registros do plano de ação (`cliente_plano`) para a página **Tratativas**, com perfis de uso
+diferentes por pessoa e status coerentes com as vendas sintéticas. Mesmas travas (`DEMO_SEED=1`,
+recusa banco sem "demo" no nome) e só regera com `--refazer`. O `avancar_demo.py` desloca o
+`cliente_plano` junto com as vendas. ⚠️ O `bootstrap_demo.sh` só o roda numa demo **nova**; numa
+demo já populada (a que está no ar) é preciso rodar uma vez à mão, dentro do container da demo:
+`DEMO_SEED=1 python -X utf8 _seed_demo/seed_tratativas_demo.py`.
+
 **Helpers novos no server.py:** `_rbac_sql()` (session→dict pro provider), `_finalizar_carteira(clientes,key)`,
 `_montar_ranking_vendedores(atual,anterior_idx,metricas_idx,carteira_idx,key)`. `_meta_refresh_tag()` retorna
 tag estática `'postgres'` em modo BD (não bate no dataset PBI).
