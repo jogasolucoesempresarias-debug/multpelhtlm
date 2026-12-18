@@ -8,10 +8,19 @@ informação sobre o produto (mesma política do Compras não contratado).
 O interruptor é lido da env A CADA requisição (como `estoque/ia.modulo_ligado`), não importado do
 `server`: em produção o container roda `python server.py`, então `server` é `__main__` e o import
 traria uma segunda cópia do módulo.
+
+⚠️ Este módulo LÊ o Compras e não muda conta nenhuma dele: produtos (`_build_produtos`), orçamento
+(`core.orcamento_winthor`), lead time e pedidos da plataforma saem das MESMAS funções das abas.
+Recalcular aqui seria a segunda implementação de um número que a tela do lado já mostra.
 """
 import os
+from datetime import date, timedelta
 
 from flask import Blueprint, jsonify, request, session
+
+from estoque import core as EC
+from estoque import routes as ER
+from estoque import store as ES
 
 from . import core, store
 
@@ -30,18 +39,412 @@ def _modulo_ligado():
         if "/api/" in request.path:
             return jsonify({"ok": False, "error": "Módulo Negociação não contratado"}), 404
         return "Módulo Negociação não contratado", 404
+    if not store.garantir():
+        return jsonify({"ok": False, "error": "Banco indisponível"}), 503
 
 
+def _erro(msg, status=400):
+    return jsonify({"ok": False, "error": msg}), status
+
+
+# ───────────────────────── quem está logado ─────────────────────────
+def _quem():
+    u = store.usuario(session.get("user_id"))
+    cod = u.get("codcomprador") or session.get("codcomprador")
+    return {
+        "id": session.get("user_id"),
+        "nome": u.get("nome") or session.get("nome"),
+        "papel": core.papel(session.get("role"), u.get("gestor_compras"), cod),
+        "codcomprador": int(cod) if cod else None,
+    }
+
+
+def _eh_dono(quem, neg):
+    return quem["papel"] == "comprador" and quem["codcomprador"] == neg.get("codcomprador")
+
+
+def _pode_ver(quem, neg):
+    return quem["papel"] in ("gestor", "leitura") or _eh_dono(quem, neg)
+
+
+def _nome_comprador(cod):
+    if not cod:
+        return None
+    return ER._compradores_map().get(int(cod)) or f"COMPRADOR {cod}"
+
+
+# ───────────────────────── orçamento (a régua da aba Orçamento) ─────────────────────────
+def _orcamento_por_comprador():
+    """{nome_comprador: {meta, comprado, pendentes}} do mês, na unidade da requisição.
+
+    `meta` e `comprado` saem de `core.orcamento_winthor` com os MESMOS argumentos da aba Orçamento
+    (meta automática = 65% da venda líquida de 30 dias). `pendentes` são os pedidos lançados na
+    plataforma que ainda não voltaram do ERP: a aba os mostra à parte, mas aqui eles CONSOMEM o
+    orçamento — senão fechar uma negociação (que vira pedido pendente) faria o livre subir."""
+    mes, hoje, filiais = ER._mes_atual(), ER._hoje(), ER._filiais_estoque()
+    pdata = ER._pedidos_data(filiais, hoje)
+    venda_comp = ER._venda_comprador_30d(filiais, ER._filiais_venda(), hoje)
+    res = EC.orcamento_winthor(pdata["cab"], venda_comp, ER._compradores_map(),
+                               ER._cadastro_fornecedores(), mes, "TODOS", pct=0.65, hoje=hoje,
+                               meta_override=None, cnpj_empresa=ER.MULTPEL_EMPRESA["cnpj"])
+    out = {}
+    for g in res.get("por_comprador") or []:
+        out[g["comprador"]] = {"meta": float(g.get("meta") or 0), "comprado": float(g.get("comprado") or 0),
+                               "pendentes": 0.0}
+    if ES.ensure():
+        manuais = EC.manuais_do_comprador(ES.pedidos_pendentes(mes), "TODOS",
+                                          ER._cadastro_fornecedores(), ER._compradores_map())
+        for pe in manuais:
+            nome = pe.get("comprador")
+            if nome:
+                o = out.setdefault(nome, {"meta": 0.0, "comprado": 0.0, "pendentes": 0.0})
+                o["pendentes"] += float(pe.get("valor_nf") or pe.get("valor") or 0)
+    return out
+
+
+def _orcamento(codcomprador, excluir=None, abertas=None, geral=None):
+    """Orçamento do comprador com a faixa "em negociação". `livre` já desconta as OUTRAS
+    negociações abertas dele (a `excluir` é a que está sendo avaliada). `None` = sem orçamento
+    definido (meta zero ou BI fora) — aí o orçamento não trava nada, e a tela diz isso."""
+    nome = _nome_comprador(codcomprador)
+    try:
+        geral = geral if geral is not None else _orcamento_por_comprador()
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] orçamento indisponível ({e}).")
+        return None
+    o = geral.get(nome) or {"meta": 0.0, "comprado": 0.0, "pendentes": 0.0}
+    abertas = abertas if abertas is not None else store.abertas()
+    em_neg = sum(float(a.get("valor_nf") or 0) for a in abertas
+                 if a.get("codcomprador") == codcomprador and a.get("id") != excluir)
+    if o["meta"] <= 0:
+        return {**o, "em_negociacao": round(em_neg, 2), "livre": None, "comprador": nome}
+    livre = o["meta"] - o["comprado"] - o["pendentes"] - em_neg
+    return {"meta": round(o["meta"], 2), "comprado": round(o["comprado"], 2),
+            "pendentes": round(o["pendentes"], 2), "em_negociacao": round(em_neg, 2),
+            "livre": round(livre, 2), "comprador": nome}
+
+
+def _alcada(codcomprador):
+    return core.alcada_efetiva(store.alcadas().get(codcomprador), store.config("alcada_padrao"))
+
+
+def _avaliar(codcomprador, valor_nf, excluir=None):
+    """(motivos para o gestor, orçamento, alçada) de uma negociação com este valor."""
+    orc = _orcamento(codcomprador, excluir=excluir)
+    alc, sem_limite = _alcada(codcomprador)
+    livre_depois = None if not orc or orc.get("livre") is None else orc["livre"] - valor_nf
+    motivos = core.motivos_aval(valor_nf, alc, sem_limite, livre_depois)
+    return motivos, orc, {"alcada": alc, "sem_limite": sem_limite, "livre_depois": livre_depois}
+
+
+# ───────────────────────── contexto ─────────────────────────
 @bp.route("/api/contexto")
 def api_contexto():
     """Quem está logado e o que pode fazer. É a primeira chamada da tela."""
-    if not store.garantir():
-        return jsonify({"ok": False, "error": "Banco indisponível"}), 503
-    u = store.usuario(session.get("user_id"))
-    codcomprador = u.get("codcomprador") or session.get("codcomprador")
+    q = _quem()
+    alc, sem_limite = _alcada(q["codcomprador"]) if q["codcomprador"] else (None, False)
+    return jsonify({
+        "ok": True, **q,
+        "comprador_nome": _nome_comprador(q["codcomprador"]),
+        "alcada": alc, "sem_limite": sem_limite,
+        "alcada_padrao": store.config("alcada_padrao"),
+        "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
+        "motivos_perda": core.MOTIVOS_PERDA,
+    })
+
+
+# ───────────────────────── fornecedor e itens ─────────────────────────
+@bp.route("/api/fornecedores")
+def api_fornecedores():
+    q = (request.args.get("q") or "").strip().lower()
+    if len(q) < 2:
+        return jsonify({"ok": True, "fornecedores": []})
+    comp = ER._compradores_map()
+    out = []
+    for cf, f in ER._cadastro_fornecedores().items():
+        nome = (f.get("FORNECEDOR") or "").strip()
+        if q in str(cf) or q in nome.lower() or q in (f.get("FANTASIA") or "").lower():
+            cc = int(EC._n(f.get("CODCOMPRADOR"))) or None
+            out.append({"codfornec": cf, "fornecedor": nome, "codcomprador": cc,
+                        "comprador": comp.get(cc) if cc else None})
+    out.sort(key=lambda x: x["fornecedor"])
+    return jsonify({"ok": True, "fornecedores": out[:20]})
+
+
+# campos da ficha do produto que a tela de registro mostra (mesmos nomes do Compras)
+_CAMPOS_PROD = ("codprod", "descricao", "embalagem", "caixa", "qtunitcx", "codepto", "curva_abc",
+                "qtdisp", "giro_dia", "giro_mes", "cobertura_dias", "cobertura_proj",
+                "estoque_projetado", "qtd_ja_pedida", "qt_transicao", "sugestao_compra", "sugestao_cx",
+                "custo_unit", "custo_ult_ent", "preco_venda", "perc_ipi", "perc_st", "trib_firme",
+                "status_abast", "previsao_entrega", "dias_sem_venda")
+
+
+def _urgencia(p):
+    """Ordem da lista: ruptura primeiro, depois quem tem sugestão de compra (menor cobertura
+    antes), depois o resto pela curva."""
+    zerado = (p.get("qtdisp") or 0) <= 0 and (p.get("giro_dia") or 0) > 0
+    sug = (p.get("sugestao_compra") or 0) > 0
+    cob = p.get("cobertura_dias")
+    return (0 if zerado else 1 if sug else 2, cob if cob is not None else 99999,
+            {"A": 0, "B": 1, "C": 2}.get(p.get("curva_abc"), 3), p.get("descricao") or "")
+
+
+@bp.route("/api/fornecedor/<int:codfornec>")
+def api_fornecedor(codfornec):
+    """O fornecedor e os produtos DELE com a ficha do Compras — o ponto de partida do registro."""
+    forn = ER._cadastro_fornecedores().get(codfornec)
+    if not forn:
+        return _erro("Fornecedor não encontrado.", 404)
+    produtos, _params, _fil = ER._build_produtos()
+    itens = sorted(({k: p.get(k) for k in _CAMPOS_PROD} for p in produtos
+                    if int(p.get("codfornec") or 0) == codfornec), key=_urgencia)
+    lead = next((l for l in ER._leadtime_res(ER._hoje()).get("fornecedores") or []
+                 if l.get("codfornec") == codfornec), None)
+    cc = int(EC._n(forn.get("CODCOMPRADOR"))) or None
     return jsonify({
         "ok": True,
-        "papel": core.papel(session.get("role"), u.get("gestor_compras"), codcomprador),
-        "nome": u.get("nome") or session.get("nome"),
-        "codcomprador": codcomprador,
+        "fornecedor": {"codfornec": codfornec, "fornecedor": (forn.get("FORNECEDOR") or "").strip(),
+                       "codcomprador": cc, "comprador": _nome_comprador(cc),
+                       "prazo_cadastro": int(EC._n(forn.get("PRAZOENTREGA"))) or None},
+        "lead": {k: lead.get(k) for k in ("lead_real", "lead_todos", "confiavel", "n", "prazo_manual")} if lead else None,
+        "itens": itens,
     })
+
+
+@bp.route("/api/orcamento")
+def api_orcamento():
+    """Orçamento + alçada de um comprador (o do formulário), descontando as outras negociações
+    abertas dele. `?excluir=<id>` tira a própria negociação ao editar."""
+    q = _quem()
+    cod = request.args.get("codcomprador", type=int) or q["codcomprador"]
+    if q["papel"] == "comprador":
+        cod = q["codcomprador"]
+    if not cod:
+        return jsonify({"ok": True, "orcamento": None, "alcada": None, "sem_limite": False})
+    alc, sem_limite = _alcada(cod)
+    return jsonify({"ok": True, "orcamento": _orcamento(cod, excluir=request.args.get("excluir", type=int)),
+                    "alcada": alc, "sem_limite": sem_limite})
+
+
+# ───────────────────────── negociações ─────────────────────────
+def _resumo_lista(n):
+    return {**n, "status_rotulo": core.STATUS.get(n["status"], n["status"]),
+            "tipo_rotulo": core.TIPOS.get(n.get("tipo"), n.get("tipo"))}
+
+
+@bp.route("/api/negociacoes")
+def api_listar():
+    q = _quem()
+    desde = date.today() - timedelta(days=60)          # abertas sempre; encerradas dos últimos 60 dias
+    lista = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None, desde=desde)
+    return jsonify({"ok": True, "papel": q["papel"], "negociacoes": [_resumo_lista(n) for n in lista]})
+
+
+def _deptos(codprods):
+    cad = ER._cadastro_produtos()
+    return {c: EC.cod_str((cad.get(c) or {}).get("CODEPTO")) or None for c in codprods}
+
+
+@bp.route("/api/negociacoes/<int:neg_id>")
+def api_obter(neg_id):
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    abertas = store.abertas()
+    motivos, orc, alc = ([], None, None)
+    if neg["status"] in core.ABERTOS:
+        motivos, orc, alc = _avaliar(neg["codcomprador"], float(neg.get("valor_nf") or 0), excluir=neg_id)
+    codprods = [it["codprod"] for it in neg["itens"]] + [c for a in abertas for c in (a.get("itens") or [])]
+    confl = core.conflitos(neg_id, neg["itens"], _deptos(set(codprods)), abertas) \
+        if neg["status"] in core.ABERTOS else {"produto": [], "categoria": []}
+    eh_dono = _eh_dono(q, neg)
+    acoes = []
+    for a in core.ACOES:
+        try:
+            core.transicao(neg["status"], a, q["papel"], eh_dono, motivos, neg.get("valor_nf"),
+                           neg.get("valor_liberado"), texto="x", motivo_perda="preco")
+            acoes.append(a)
+        except ValueError:
+            pass
+    return jsonify({"ok": True, "negociacao": _resumo_lista(neg), "motivos": motivos, "orcamento": orc,
+                    "alcada": alc, "conflitos": confl, "acoes": acoes,
+                    "pode_editar": neg["status"] in core.ABERTOS and (eh_dono or q["papel"] == "gestor"),
+                    "precisa_aval": bool(motivos) and not core.cobre_liberacao(
+                        neg["status"], neg.get("valor_nf"), neg.get("valor_liberado"))})
+
+
+def _dados(body, quem, forn_cad, codfornec):
+    if quem["papel"] == "comprador":
+        cod = quem["codcomprador"]
+    else:
+        cod = body.get("codcomprador") or int(EC._n(forn_cad.get("CODCOMPRADOR"))) or None
+    tipo = body.get("tipo") if body.get("tipo") in core.TIPOS else "regular"
+    verba = core._f(body.get("verba_valor"))
+    return {
+        "unidade": (body.get("unidade") or ER.UNIDADE_PADRAO)[:30],
+        "codfornec": codfornec, "fornecedor": (forn_cad.get("FORNECEDOR") or "").strip(),
+        "codcomprador": int(cod) if cod else None, "comprador": _nome_comprador(cod),
+        "tipo": tipo,
+        "entrega_prevista": body.get("entrega_prevista") or None,
+        "prazo_resposta": body.get("prazo_resposta") or None,
+        "contrapartida": (body.get("contrapartida") or "").strip()[:500] or None,
+        "obs": (body.get("obs") or "").strip()[:1000] or None,
+        "verba_valor": round(verba, 2) if verba > 0 else None,
+        "verba_motivo": (body.get("verba_motivo") or "").strip()[:200] or None,
+        "verba_vencimento": body.get("verba_vencimento") or None,
+    }
+
+
+def _texto_motivos(motivos):
+    return "; ".join(m["texto"] for m in motivos)
+
+
+@bp.route("/api/negociacoes", methods=["POST"])
+def api_criar():
+    q = _quem()
+    if q["papel"] == "leitura":
+        return _erro("Seu acesso é de leitura.", 403)
+    body = request.get_json(silent=True) or {}
+    codfornec = int(core._f(body.get("codfornec")))
+    forn = ER._cadastro_fornecedores().get(codfornec)
+    if not forn:
+        return _erro("Escolha o fornecedor.")
+    itens = core.limpar_itens(body.get("itens"))
+    if not itens:
+        return _erro("Inclua ao menos um produto com quantidade e custo.")
+    dados = _dados(body, q, forn, codfornec)
+    if not dados["codcomprador"]:
+        return _erro("Fornecedor sem comprador no cadastro: escolha o comprador.")
+    val = core.valores(itens)
+    motivos, _orc, _alc = _avaliar(dados["codcomprador"], val["nf"])
+    status = core.status_ao_salvar("conversa", motivos, val["nf"], None)
+    if body.get("pedir_aval") and status == "conversa":
+        status = "gestor"
+    texto = "Negociação registrada." + (f" Vai para o gestor: {_texto_motivos(motivos)}." if motivos else "")
+    if (body.get("comentario") or "").strip():
+        texto += " " + body["comentario"].strip()[:500]
+    neg_id = store.criar(dados, itens, val, status, q, texto)
+    return jsonify({"ok": True, "id": neg_id, "status": status, "motivos": motivos})
+
+
+@bp.route("/api/negociacoes/<int:neg_id>", methods=["PUT"])
+def api_editar(neg_id):
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    if not (_eh_dono(q, neg) or q["papel"] == "gestor"):
+        return _erro("Você não pode alterar esta negociação.", 403)
+    if neg["status"] not in core.ABERTOS:
+        return _erro("Negociação encerrada não pode ser alterada.")
+    body = request.get_json(silent=True) or {}
+    forn = ER._cadastro_fornecedores().get(neg["codfornec"]) or {"FORNECEDOR": neg["fornecedor"]}
+    itens = core.limpar_itens(body.get("itens"))
+    if not itens:
+        return _erro("Inclua ao menos um produto com quantidade e custo.")
+    dados = _dados({**body, "codcomprador": body.get("codcomprador") or neg["codcomprador"]}, q, forn,
+                   neg["codfornec"])
+    if q["papel"] == "comprador":
+        dados["codcomprador"], dados["comprador"] = neg["codcomprador"], neg["comprador"]
+    val = core.valores(itens)
+    motivos, _orc, _alc = _avaliar(dados["codcomprador"], val["nf"], excluir=neg_id)
+    status = core.status_ao_salvar(neg["status"], motivos, val["nf"], neg.get("valor_liberado"))
+    texto = "Negociação alterada." + (f" Vai para o gestor: {_texto_motivos(motivos)}."
+                                      if status == "gestor" and neg["status"] != "gestor" else "")
+    store.atualizar(neg_id, dados, itens, val, neg["status"], status, q, texto)
+    return jsonify({"ok": True, "id": neg_id, "status": status, "motivos": motivos})
+
+
+_TEXTO_ACAO = {
+    "aguardar_fornecedor": "Esperando resposta do fornecedor.",
+    "retomar": "Conversa retomada.",
+    "pedir_aval": "Pediu o aval do gestor.",
+    "liberar": "Liberada pelo gestor.",
+    "renegociar": "Gestor pediu para renegociar.",
+    "fechar": "Negócio fechado.",
+    "nao_fechou": "Não fechou.",
+    "comentar": None,
+}
+
+
+@bp.route("/api/negociacoes/<int:neg_id>/acao", methods=["POST"])
+def api_acao(neg_id):
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    body = request.get_json(silent=True) or {}
+    acao, texto = body.get("acao"), (body.get("texto") or "").strip()[:1000]
+    motivo_perda = body.get("motivo_perda")
+    motivos = []
+    if acao == "fechar" and neg["status"] in core.ABERTOS:
+        motivos, _o, _a = _avaliar(neg["codcomprador"], float(neg.get("valor_nf") or 0), excluir=neg_id)
+    try:
+        novo = core.transicao(neg["status"], acao, q["papel"], _eh_dono(q, neg), motivos,
+                              neg.get("valor_nf"), neg.get("valor_liberado"), texto, motivo_perda)
+    except ValueError as e:
+        return _erro(str(e), 403 if "não pode" in str(e) else 400)
+    extra = {}
+    if acao == "liberar":
+        extra["valor_liberado"] = neg.get("valor_nf")
+    elif acao == "renegociar":
+        extra["valor_liberado"] = None
+    elif acao == "nao_fechou":
+        extra["motivo_perda"] = motivo_perda
+    elif acao == "fechar" and body.get("pedido_id"):
+        extra["pedido_id"] = int(core._f(body.get("pedido_id"))) or None
+    base = _TEXTO_ACAO.get(acao)
+    if acao == "nao_fechou":
+        base = f"Não fechou: {core.MOTIVOS_PERDA[motivo_perda].lower()}."
+    frase = " ".join(t for t in (base, texto) if t)
+    store.acao(neg_id, q, acao, neg["status"], novo, frase, extra)
+    return jsonify({"ok": True, "status": novo})
+
+
+# ───────────────────────── compradores: orçamento e alçada (gestor) ─────────────────────────
+@bp.route("/api/compradores")
+def api_compradores():
+    q = _quem()
+    if q["papel"] != "gestor":
+        return _erro("Só o gestor de compras vê esta lista.", 403)
+    abertas = store.abertas()
+    try:
+        geral = _orcamento_por_comprador()
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] orçamento indisponível ({e}).")
+        geral = None
+    alcadas, padrao = store.alcadas(), store.config("alcada_padrao")
+    out = []
+    for c in ER.compradores_reais():
+        cod = c["codcomprador"]
+        alc, sem_limite = core.alcada_efetiva(alcadas.get(cod), padrao)
+        abertas_dele = [a for a in abertas if a.get("codcomprador") == cod]
+        out.append({**c, "alcada": (alcadas.get(cod) or {}).get("alcada"), "sem_limite": sem_limite,
+                    "alcada_efetiva": alc,
+                    "orcamento": _orcamento(cod, abertas=abertas, geral=geral) if geral is not None else None,
+                    "n_abertas": len(abertas_dele)})
+    return jsonify({"ok": True, "compradores": out, "alcada_padrao": padrao})
+
+
+@bp.route("/api/compradores/<int:codcomprador>", methods=["PUT"])
+def api_alcada(codcomprador):
+    q = _quem()
+    if q["papel"] != "gestor":
+        return _erro("Só o gestor de compras define a alçada.", 403)
+    body = request.get_json(silent=True) or {}
+    alc = core._f(body.get("alcada"))
+    store.salvar_alcada(codcomprador, round(alc, 2) if alc > 0 else None, bool(body.get("sem_limite")), q["id"])
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/config", methods=["PUT"])
+def api_config():
+    q = _quem()
+    if q["papel"] != "gestor":
+        return _erro("Só o gestor de compras altera a configuração.", 403)
+    body = request.get_json(silent=True) or {}
+    if "alcada_padrao" in body:
+        v = core._f(body.get("alcada_padrao"))
+        store.config_set("alcada_padrao", round(v, 2) if v > 0 else None, q["id"])
+    return jsonify({"ok": True})

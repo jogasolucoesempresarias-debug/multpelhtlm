@@ -1,7 +1,128 @@
 /* Módulo Negociação — só o que o estoque.css não tem. Cores sempre pelas variáveis do tema
    (static/tema.css): nada cravado, para funcionar no claro e no escuro. */
-.neg-papel {
-  font-size: .72rem; font-weight: 600; color: var(--accent);
-  background: rgba(var(--accent-rgb), .12); border-radius: 20px; padding: 3px 10px;
+
+/* Nas abas da Negociação, os filtros do Compras (curva, XYZ, depto…) e o seletor de comprador do
+   topo não respondem a nada — escondê-los evita a pessoa filtrar e achar que a tela ignorou. */
+body:has(.neg-view.active) .filterbar,
+body:has(.neg-view.active) .comprador-box:has(#f-comprador) { display: none; }
+
+.neg-topo { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 16px; }
+.neg-h { font-size: 1.25rem; font-weight: 700; margin: 0 0 3px; letter-spacing: -.3px; }
+.neg-h3 { font-size: .95rem; font-weight: 700; margin: 0 0 12px; }
+.neg-sub { font-size: .72rem; color: var(--text-mute); margin-top: 2px; }
+.neg-mini { font-size: .74rem; }
+.neg-lbl { display: block; font-size: .68rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: .4px; margin-bottom: 4px; }
+.neg-bom { color: var(--green); }
+.neg-ruim { color: var(--red); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* situação */
+.neg-st { display: inline-block; padding: 2px 9px; border-radius: 20px; font-size: .7rem; font-weight: 600; white-space: nowrap;
+  background: rgba(var(--text-dim-rgb), .14); color: var(--text-dim); }
+.neg-st.s-conversa { background: rgba(var(--accent-rgb), .14); color: var(--accent); }
+.neg-st.s-fornecedor { background: rgba(var(--yellow-rgb), .16); color: var(--yellow); }
+.neg-st.s-gestor { background: rgba(var(--orange-rgb), .18); color: var(--orange); }
+.neg-st.s-liberada { background: rgba(var(--green-rgb), .14); color: var(--green); }
+.neg-st.s-fechada { background: rgba(var(--green-rgb), .22); color: var(--green); }
+.neg-st.s-perdida { background: rgba(var(--gray-rgb), .25); color: var(--text-dim); }
+
+/* lista */
+.neg-filtros { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.neg-chips { max-width: none; }
+.neg-filtros .search { width: 260px; }
+.neg-tabela .r, .neg-itens .r, .neg-itens-det .r, #neg-comps .r { text-align: right; }
+.neg-linha { cursor: pointer; }
+.neg-linha:hover td { background: var(--surface2); }
+.neg-linha:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* alertas */
+.neg-alerta { border-radius: 9px; padding: 9px 12px; margin: 0 0 10px; font-size: .8rem; line-height: 1.4;
+  background: rgba(var(--text-dim-rgb), .1); border: 1px solid var(--border); }
+.neg-alerta.a-gestor { background: rgba(var(--orange-rgb), .12); border-color: rgba(var(--orange-rgb), .45); }
+.neg-alerta.a-ruim { background: rgba(var(--red-rgb), .1); border-color: rgba(var(--red-rgb), .4); }
+.neg-alerta.a-ok { background: rgba(var(--green-rgb), .1); border-color: rgba(var(--green-rgb), .4); }
+
+/* detalhe (drawer do Compras, alargado) */
+.drawer.neg-larga { width: 780px; }
+.neg-kpis4 { grid-template-columns: repeat(4, 1fr); }
+.neg-itens-det { max-height: 280px; }
+.neg-det-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin: 14px 0 4px; font-size: .8rem; }
+.neg-det-grid .muted { display: block; font-size: .7rem; margin-bottom: 2px; }
+.neg-orc-linha { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: .8rem; color: var(--text-dim); }
+.neg-orc-linha b { color: var(--text); }
+.neg-acoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.neg-perda { display: flex; gap: 8px; margin-top: 8px; }
+.neg-perda[hidden] { display: none; }   /* o display:flex acima anularia o atributo hidden */
+.neg-perda select { flex: 1; }
+.neg-hist { list-style: none; margin: 0; padding: 0; font-size: .8rem; }
+.neg-hist li { padding: 9px 0; border-top: 1px solid var(--border); }
+.neg-hist li:first-child { border-top: 0; }
+.neg-hist-q { font-size: .7rem; color: var(--text-mute); margin-bottom: 3px; }
+.neg-coment { display: flex; gap: 8px; margin-top: 10px; }
+.neg-coment input { flex: 1; }
+
+/* registro (tela cheia) */
+.neg-tela { position: fixed; inset: 0; z-index: 65; background: var(--bg); overflow-y: auto; padding: 22px 28px 90px; }
+.neg-tela[hidden] { display: none; }
+html.neg-tela-aberta { overflow: hidden; }
+.neg-tela-topo { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; max-width: 1500px; }
+#nf-corpo { max-width: 1500px; }
+.neg-busca-forn { max-width: 620px; }
+.neg-busca-forn .search { width: 100%; font-size: 1rem; padding: 12px 14px; }
+.neg-sugestoes { margin-top: 6px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); }
+.neg-sugestoes:empty { display: none; }
+.neg-sug { padding: 10px 14px; background: var(--surface); cursor: pointer; font-size: .85rem; border-top: 1px solid var(--border); }
+.neg-sug:first-child { border-top: 0; }
+.neg-sug.on, .neg-sug:hover { background: var(--surface2); }
+.neg-form { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
+.neg-form-dir { position: sticky; top: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 16px; }
+.neg-forn-linha { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-bottom: 14px; font-size: .85rem; }
+.neg-campos { display: grid; grid-template-columns: 1.6fr 1fr 1fr; gap: 12px 16px; margin-bottom: 14px; align-items: end; }
+.neg-campos3 { grid-template-columns: 1fr 1.6fr 1fr; margin-top: 16px; }
+.neg-campos input, .neg-campo-l input { width: 100%; }
+.neg-campo-l { display: block; margin-bottom: 12px; }
+.neg-itens-barra { display: flex; gap: 14px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+.neg-itens-barra .search { width: 280px; }
+.neg-toggle { font-size: .78rem; color: var(--text-dim); display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.neg-itens { max-height: 52vh; }
+.neg-itens table { font-size: .74rem; }
+.neg-itens th, .neg-itens td { padding: 6px 6px; vertical-align: middle; }
+.neg-itens th { white-space: nowrap; }
+.neg-itens td.r { white-space: nowrap; }
+.neg-itens td:first-child { min-width: 210px; }
+.neg-itens tr.neg-sel td { background: rgba(var(--accent-rgb), .08); }
+.neg-col-in { width: 74px; }
+.neg-itens input[type=number] { width: 68px; text-align: right; padding: 5px 6px; }
+/* O botão do chat do Compras fica no canto inferior direito — em cima do "Salvar". */
+html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !important; }
+.drawer.neg-larga.on ~ .ia-fab { display: none !important; }   /* cobriria o "Enviar" da conversa */
+.neg-curva { font-size: .64rem; font-weight: 700; color: var(--text-dim); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.neg-tag { font-size: .64rem; font-weight: 600; border-radius: 4px; padding: 1px 5px; background: rgba(var(--text-dim-rgb), .15); color: var(--text-dim); }
+.neg-tag.t-ruim { background: rgba(var(--red-rgb), .14); color: var(--red); }
+.neg-muda { margin: 0 0 12px; display: grid; grid-template-columns: 1fr; }
+.neg-muda dt { font-size: .7rem; color: var(--text-dim); margin-top: 10px; }
+.neg-muda dd { margin: 2px 0 0; font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.neg-muda dd.neg-dd-menor { font-size: .9rem; }
+.neg-rodape { position: fixed; left: 0; right: 0; bottom: 0; z-index: 66; display: flex; justify-content: flex-end; gap: 10px;
+  padding: 12px 28px; background: var(--surface); border-top: 1px solid var(--border); }
+.neg-tela[hidden] ~ .neg-rodape { display: none; }
+
+/* painel */
+.neg-duas { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.neg-curta-l { display: flex; justify-content: space-between; gap: 12px; padding: 9px 4px; border-top: 1px solid var(--border); cursor: pointer; font-size: .82rem; }
+.neg-curta-l:first-child { border-top: 0; }
+.neg-curta-l:hover { background: var(--surface2); }
+.neg-padrao { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; font-size: .8rem; }
+.neg-padrao input, .neg-alc { width: 130px; text-align: right; }
+
+@media (max-width: 1100px) {
+  .neg-form { grid-template-columns: minmax(0, 1fr); }
+  .neg-form-dir { position: static; }
+  .neg-duas { grid-template-columns: 1fr; }
+  .drawer.neg-larga { width: 96vw; }
+  .neg-kpis4 { grid-template-columns: 1fr 1fr; }
 }
-.neg-breve p { margin: 0; }
+
+/* Aviso de SUCESSO: o estoque.css só tem o vermelho (`.toast`), e "Negociação salva ✓" em vermelho
+   se lê como erro. Vale também para os avisos de sucesso do Compras nesta instância. */
+.toast.ok { background: var(--green); color: var(--sobre-accent); }

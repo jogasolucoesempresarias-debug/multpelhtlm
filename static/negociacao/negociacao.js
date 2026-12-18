@@ -6,8 +6,15 @@
         e o joga-header monta o menu lateral lendo essas abas no boot;
      2. deixar `window.NAV_EXTRA` (o grupo) e `window.VIEWS_EXTRA` (quem desenha cada aba), que o
         estoque.js consulta.
-   As funções de desenho só rodam depois, quando o estoque.js já definiu `$`, `esc`, `getJSON`.
-   Na instância sem o módulo (a Multpel) este arquivo nem é pedido. */
+   As funções de desenho só rodam depois, quando o estoque.js já definiu `$`, `esc`, `getJSON`,
+   `money`, `int`, `dec`, `toast`, o drawer e o modal de pedido — este arquivo os REUSA.
+   Na instância sem o módulo (a Multpel) este arquivo nem é pedido.
+
+   ⚠️ Regras que a tela respeita (o servidor decide, a tela só mostra):
+   - quantidade gravada é sempre em UNIDADES; caixa é só a forma de digitar;
+   - a conta do valor (mercadoria, com impostos, economia, margem) espelha `negociacao/core.valores`;
+     o número que vale é o que o servidor grava;
+   - "precisa do gestor" vem do servidor (alçada + orçamento); a tela antecipa com a mesma regra. */
 (function () {
   const ABAS = [
     ['neg_painel', 'Painel do gestor'],
@@ -43,20 +50,63 @@
   if (!montarDom()) return;   // página sem a estrutura esperada: não quebra o painel
   window.NAV_EXTRA = { negociacao: ABAS.map(a => a[0]) };
 
-  const NEG = window.NEG = { ctx: null };
+  const NEG = window.NEG = { ctx: null, lista: [], filtro: { sit: 'andamento', comp: '', q: '' } };
+  const ABERTOS = ['conversa', 'fornecedor', 'gestor', 'liberada'];
+  const PAPEL = { gestor: 'Gestor de compras', comprador: 'Comprador', leitura: 'Somente leitura' };
+  const LOADER = '<div class="loader"><div class="spinner"></div></div>';
+
+  // ───────────────────────── utilidades ─────────────────────────
+  const R0 = v => v == null ? '—' : 'R$ ' + int(v);
+  const hojeISO = () => new Date().toISOString().slice(0, 10);
+  const maisDias = (n, base) => { const d = base ? new Date(base + 'T12:00') : new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  const dataBR = s => { if (!s) return '—'; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a.slice(2)}`; };
+  const horaBR = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
+  const qs = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+  const unidade = () => (typeof S !== 'undefined' && S.unidade) || '';
+
+  async function enviar(url, body, method) {
+    const r = await fetch(url, { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  }
 
   async function contexto() {
     if (NEG.ctx) return NEG.ctx;
-    const r = await getJSON('/negociacao/api/contexto');
-    NEG.ctx = r;
-    return r;
+    NEG.ctx = await getJSON('/negociacao/api/contexto');
+    return NEG.ctx;
   }
 
-  const PAPEL = { gestor: 'Gestor de compras', comprador: 'Comprador', leitura: 'Somente leitura' };
+  function badge(status) {
+    const rot = (NEG.ctx && NEG.ctx.status && NEG.ctx.status[status]) || status;
+    return `<span class="neg-st s-${esc(status)}">${esc(rot)}</span>`;
+  }
 
-  /* Rodapé do menu: o cabeçalho escreve o papel GERAL do login (um gestor de compras costuma ser
-     "viewer", e apareceria "Leitura"). Onde a Negociação existe, o papel que importa é o dela.
-     O cabeçalho escreve depois do /api/me, numa ordem que não controlamos — por isso observa. */
+  /* Espelho de `negociacao/core.valores` (o servidor recalcula e grava o dele). */
+  function valores(itens) {
+    let merc = 0, nf = 0, ref = 0, custoRef = 0, venda = 0, custoVenda = 0;
+    itens.forEach(it => {
+      const q = +it.qt_un || 0, c = +it.custo_un || 0, l = q * c;
+      merc += l; nf += l * (1 + ((+it.perc_ipi || 0) + (+it.perc_st || 0)) / 100);
+      if ((+it.custo_ref || 0) > 0) { ref += q * it.custo_ref; custoRef += l; }
+      if ((+it.preco_venda || 0) > 0) { venda += q * it.preco_venda; custoVenda += l; }
+    });
+    const econ = ref - custoRef;
+    return { merc, nf, economia: ref > 0 ? econ : null, economia_pct: ref > 0 ? 100 * econ / ref : null,
+      margem: venda > 0 ? 100 * (venda - custoVenda) / venda : null };
+  }
+
+  function variacaoCusto(econPct) {           // economia 5% = custo 5% abaixo da última compra
+    if (econPct == null) return '<span class="muted">—</span>';
+    const v = -econPct;
+    if (Math.abs(v) < 0.05) return '<span class="muted">igual</span>';
+    return `<span class="${v < 0 ? 'neg-bom' : 'neg-ruim'}">${v > 0 ? '+' : '−'}${dec(Math.abs(v), 1)}%</span>`;
+  }
+
+  // ───────────────────────── rodapé do menu: o papel daqui ─────────────────────────
+  /* O cabeçalho escreve o papel GERAL do login (um gestor de compras costuma ser "viewer", e
+     apareceria "Leitura"). Onde a Negociação existe, o papel que importa é o dela. O cabeçalho
+     escreve depois do /api/me, numa ordem que não controlamos — por isso observa. */
   function papelNoRodape(rotulo) {
     const alvo = () => document.querySelector('.side-nav .papel');
     const aplica = () => { const el = alvo(); if (el && el.textContent !== '● ' + rotulo) el.textContent = '● ' + rotulo; };
@@ -66,31 +116,668 @@
   }
   document.addEventListener('DOMContentLoaded', () => {
     contexto().then(c => { if (c && PAPEL[c.papel] && c.papel !== 'leitura') papelNoRodape(PAPEL[c.papel]); })
-              .catch(() => {});   // sem contexto o rodapé fica como o cabeçalho escreveu
+      .catch(() => {});
+    // o drawer é do Compras: o detalhe da negociação o alarga e devolve a largura ao fechar
+    const dr = document.getElementById('drawer');
+    // ⚠️ Só remove se a classe ESTÁ lá: `classList.remove` regrava o atributo mesmo sem mudar nada,
+    // o que dispara este mesmo observador — um laço que congelava a aba ao fechar o detalhe.
+    if (dr) new MutationObserver(() => { if (!dr.classList.contains('on') && dr.classList.contains('neg-larga')) dr.classList.remove('neg-larga'); })
+      .observe(dr, { attributes: true, attributeFilter: ['class'] });
   });
 
-  // Fase 0: a estrutura está no ar; o conteúdo de cada aba entra nas próximas fases.
-  function emBreve(view, titulo, texto) {
-    return async function () {
-      const el = $('#v-' + view);
-      el.innerHTML = '<div class="empty">Carregando…</div>';
-      try {
-        const c = await contexto();
-        el.innerHTML = `<div class="panel neg-breve">
-          <h3>${esc(titulo)} <span class="neg-papel">${esc(PAPEL[c.papel] || c.papel)}</span></h3>
-          <p class="muted">${esc(texto)}</p></div>`;
-      } catch (e) {
-        el.innerHTML = `<div class="empty">Não foi possível abrir a Negociação (${esc(e.message)}).</div>`;
-      }
+  // ═════════════════════════ LISTA ═════════════════════════
+  async function carregarLista() {
+    const j = await getJSON('/negociacao/api/negociacoes');
+    NEG.lista = j.negociacoes || [];
+    return NEG.lista;
+  }
+
+  const SITUACOES = [
+    ['andamento', 'Em andamento'], ['gestor', 'Esperando gestor'], ['fornecedor', 'Esperando fornecedor'],
+    ['liberada', 'Liberadas'], ['fechada', 'Fechadas'], ['perdida', 'Não fecharam'], ['todas', 'Todas'],
+  ];
+
+  function filtrada() {
+    const f = NEG.filtro, q = (f.q || '').toLowerCase();
+    return NEG.lista.filter(n =>
+      (f.sit === 'todas' || (f.sit === 'andamento' ? ABERTOS.includes(n.status) : n.status === f.sit)) &&
+      (!f.comp || n.comprador === f.comp) &&
+      (!q || [n.fornecedor, n.comprador, n.primeiro, String(n.id)].some(t => (t || '').toLowerCase().includes(q))));
+  }
+
+  async function renderLista() {
+    const el = $('#v-neg_lista');
+    if (!NEG.lista.length) el.innerHTML = LOADER;
+    try {
+      const [c] = await Promise.all([contexto(), carregarLista()]);
+      pintarLista(c);
+    } catch (e) {
+      el.innerHTML = `<div class="empty">Não foi possível abrir as negociações (${esc(e.message)}).</div>`;
+    }
+  }
+
+  function pintarLista(c) {
+    const el = $('#v-neg_lista'), L = NEG.lista;
+    const soma = arr => arr.reduce((s, n) => s + (+n.valor_nf || 0), 0);
+    const ab = L.filter(n => ABERTOS.includes(n.status)), ges = L.filter(n => n.status === 'gestor');
+    const fe = L.filter(n => n.status === 'fechada'), pe = L.filter(n => n.status === 'perdida');
+    const econ = fe.reduce((s, n) => s + (+n.economia || 0), 0);
+    const comps = [...new Set(L.map(n => n.comprador).filter(Boolean))].sort();
+    const F = NEG.filtro, linhas = filtrada();
+    const podeRegistrar = c.papel !== 'leitura';
+    el.innerHTML = `
+      <div class="neg-topo">
+        <div><h2 class="neg-h">Negociações</h2>
+          <div class="muted">Toda conversa com fornecedor fica registrada, mesmo a que não vira pedido.${c.papel === 'comprador' ? ' Você vê as suas.' : ''}</div></div>
+        ${podeRegistrar ? '<button class="btn primary" id="neg-nova">＋ Nova negociação</button>' : ''}
+      </div>
+      <div class="kpi-grid">
+        ${kpi('Em andamento', ab.length, R0(soma(ab)) + ' com impostos', 'andamento')}
+        ${kpi('Esperando gestor', ges.length, ges.length ? R0(soma(ges)) : 'nada parado', 'gestor', ges.length ? 'var(--orange)' : null)}
+        ${kpi('Fechadas (60 dias)', fe.length, R0(soma(fe)) + (econ > 0 ? ' · economia ' + R0(econ) : ''), 'fechada')}
+        ${kpi('Não fecharam (60 dias)', pe.length, 'veja o motivo de cada uma', 'perdida')}
+      </div>
+      <div class="neg-filtros">
+        <div class="chips neg-chips">${SITUACOES.map(([k, r]) => `<span class="chip ${F.sit === k ? 'on' : ''}" data-sit="${k}">${r}</span>`).join('')}</div>
+        ${c.papel !== 'comprador' && comps.length > 1 ? `<select id="neg-fcomp" class="fb-control"><option value="">Todos os compradores</option>${comps.map(n => `<option ${F.comp === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
+        <input type="text" id="neg-fq" class="search" placeholder="fornecedor, produto ou nº…" value="${esc(F.q)}">
+      </div>
+      ${linhas.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr>
+        <th>Fornecedor</th><th>Comprador</th><th>Tipo</th><th class="r">Valor c/ impostos</th>
+        <th class="r" title="Custo negociado contra o custo da última compra, nos itens que têm essa referência">Contra a última</th>
+        <th class="r">Margem</th><th>Entrega</th><th>Resposta até</th><th>Situação</th></tr></thead><tbody>
+        ${linhas.map(n => {
+          const vencida = ABERTOS.includes(n.status) && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO();
+          return `<tr class="neg-linha" data-id="${n.id}" tabindex="0">
+            <td><b>${esc(n.fornecedor)}</b><div class="neg-sub">${esc(n.primeiro || '')}${n.n_itens > 1 ? ` e mais ${n.n_itens - 1}` : ''}</div></td>
+            <td>${esc(n.comprador || '—')}</td><td>${esc(n.tipo_rotulo || '')}</td>
+            <td class="r num">${R0(n.valor_nf)}</td><td class="r num">${variacaoCusto(n.economia_pct)}</td>
+            <td class="r num">${n.margem == null ? '—' : dec(n.margem, 1) + '%'}</td>
+            <td>${dataBR(n.entrega_prevista)}</td>
+            <td class="${vencida ? 'neg-ruim' : ''}">${ABERTOS.includes(n.status) ? dataBR(n.prazo_resposta) : '—'}</td>
+            <td>${badge(n.status)}</td></tr>`;
+        }).join('')}</tbody></table></div>`
+        : `<div class="empty">${L.length ? 'Nenhuma negociação neste filtro.' : (podeRegistrar ? 'Nenhuma negociação ainda. Comece por <b>＋ Nova negociação</b>.' : 'Nenhuma negociação registrada.')}</div>`}`;
+    const nova = $('#neg-nova'); if (nova) nova.onclick = () => abrirForm();
+    el.querySelectorAll('[data-sit]').forEach(x => x.onclick = () => { NEG.filtro.sit = x.dataset.sit; pintarLista(c); });
+    el.querySelectorAll('.kpi-go[data-ir]').forEach(x => x.onclick = () => { NEG.filtro.sit = x.dataset.ir; pintarLista(c); });
+    const fc = $('#neg-fcomp'); if (fc) fc.onchange = () => { NEG.filtro.comp = fc.value; pintarLista(c); };
+    const fq = $('#neg-fq');
+    fq.oninput = () => { NEG.filtro.q = fq.value; const pos = fq.selectionStart; pintarLista(c); const n = $('#neg-fq'); n.focus(); n.setSelectionRange(pos, pos); };
+    el.querySelectorAll('.neg-linha').forEach(tr => {
+      tr.onclick = () => abrirDetalhe(+tr.dataset.id);
+      tr.onkeydown = e => { if (e.key === 'Enter') abrirDetalhe(+tr.dataset.id); };
+    });
+  }
+
+  function kpi(rotulo, valor, sub, ir, cor) {
+    return `<div class="card kpi kpi-go" data-ir="${ir}"><div class="k-label">${esc(rotulo)}</div>
+      <div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${int(valor)}</div><div class="k-sub">${sub}</div></div>`;
+  }
+
+  // ═════════════════════════ DETALHE (drawer do Compras) ═════════════════════════
+  const ROTULO_ACAO = {
+    aguardar_fornecedor: 'Esperando fornecedor', retomar: 'Retomar conversa', pedir_aval: 'Pedir aval do gestor',
+    liberar: 'Liberar', renegociar: 'Pedir para renegociar', fechar: 'Fechar negócio', nao_fechou: 'Não fechou',
+  };
+
+  async function abrirDetalhe(id) {
+    const ov = $('#overlay'), dr = $('#drawer');
+    dr.classList.add('neg-larga'); ov.classList.add('on'); dr.classList.add('on'); dr.innerHTML = LOADER;
+    try {
+      const [c, j] = await Promise.all([contexto(), getJSON('/negociacao/api/negociacoes/' + id)]);
+      pintarDetalhe(c, j);
+    } catch (e) {
+      dr.innerHTML = `<span class="d-close">×</span><div class="empty">${esc(e.message)}</div>`;
+      dr.querySelector('.d-close').onclick = closeDrawer;
+    }
+  }
+
+  function pintarDetalhe(c, j) {
+    const dr = $('#drawer'), n = j.negociacao, aberta = ABERTOS.includes(n.status);
+    const v = { merc: n.valor_merc, nf: n.valor_nf };
+    const alertas = [];
+    if (j.precisa_aval) alertas.push(`<div class="neg-alerta a-gestor"><b>Precisa do gestor:</b> ${j.motivos.map(m => `${esc(m.texto)} em ${R0(m.valor)}`).join('; ')}.</div>`);
+    if (n.status === 'liberada' && n.valor_liberado != null) alertas.push(`<div class="neg-alerta a-ok">Liberada pelo gestor até <b>${R0(n.valor_liberado)}</b> com impostos. Aumentar o valor volta para o gestor.</div>`);
+    (j.conflitos.produto || []).forEach(x => alertas.push(`<div class="neg-alerta a-ruim"><b>Mesmo produto em outra negociação:</b> ${esc(x.fornecedor)}, com ${esc(x.comprador || '—')} (${R0(x.valor_nf)}). Fechar as duas pode dobrar a compra.</div>`));
+    if ((j.conflitos.categoria || []).length) alertas.push(`<div class="neg-alerta">Na mesma categoria também estão em negociação: ${j.conflitos.categoria.map(x => `${esc(x.fornecedor)} (${esc(x.comprador || '—')})`).join(', ')}.</div>`);
+    if (aberta && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO()) alertas.push(`<div class="neg-alerta a-ruim">O prazo de resposta venceu em ${dataBR(n.prazo_resposta)}.</div>`);
+    const o = j.orcamento, a = j.alcada;
+    const acoes = (j.acoes || []).filter(x => x !== 'comentar');
+    dr.innerHTML = `<span class="d-close">×</span>
+      <h2>${esc(n.fornecedor)}</h2>
+      <div class="d-cod">Nº ${n.id} · ${esc(n.comprador || '—')} · ${esc(n.tipo_rotulo || '')} · registrada em ${horaBR(n.criado_em)}</div>
+      <div style="margin:-6px 0 14px">${badge(n.status)}${n.status === 'perdida' && n.motivo_perda ? ` <span class="muted">${esc((c.motivos_perda || {})[n.motivo_perda] || '')}</span>` : ''}</div>
+      ${alertas.join('')}
+      <div class="d-kpis neg-kpis4">
+        <div class="d-kpi"><div class="l">Valor com impostos</div><div class="v">${R0(v.nf)}</div></div>
+        <div class="d-kpi"><div class="l">Mercadoria</div><div class="v">${R0(v.merc)}</div></div>
+        <div class="d-kpi"><div class="l">Contra a última compra</div><div class="v">${variacaoCusto(n.economia_pct)}</div>${n.economia != null && Math.abs(n.economia) >= 0.5 ? `<div class="muted neg-mini">${n.economia > 0 ? 'economia' : 'a mais'} de ${R0(Math.abs(n.economia))}</div>` : ''}</div>
+        <div class="d-kpi"><div class="l">Margem prevista</div><div class="v">${n.margem == null ? '—' : dec(n.margem, 1) + '%'}</div></div>
+      </div>
+      <div class="d-sec">Produtos</div>
+      <div class="tbl-wrap neg-itens-det"><table><thead><tr><th>Produto</th><th class="r">Caixas</th><th class="r">Unidades</th><th class="r">Custo un.</th><th class="r">Última</th><th class="r">Venda</th></tr></thead><tbody>
+        ${n.itens.map(it => { const cx = (+it.qtunitcx || 0) > 1 ? it.qt_un / it.qtunitcx : null; return `<tr>
+          <td><span class="muted">${it.codprod}</span> ${esc(it.descricao || '')}</td>
+          <td class="r num">${cx == null ? '—' : dec(cx, 1)}</td><td class="r num">${int(it.qt_un)}</td>
+          <td class="r num">${money(it.custo_un)}</td><td class="r num muted">${it.custo_ref ? money(it.custo_ref) : '—'}</td>
+          <td class="r num">${it.preco_venda ? money(it.preco_venda) : '—'}</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="neg-det-grid">
+        <div><span class="muted">Entrega prevista</span><b>${dataBR(n.entrega_prevista)}</b></div>
+        <div><span class="muted">Resposta do fornecedor até</span><b>${dataBR(n.prazo_resposta)}</b></div>
+        <div><span class="muted">Verba do fornecedor</span><b>${n.verba_valor ? R0(n.verba_valor) + (n.verba_motivo ? ' · ' + esc(n.verba_motivo) : '') + (n.verba_vencimento ? ' · vence ' + dataBR(n.verba_vencimento) : '') : '—'}</b></div>
+        <div><span class="muted">O fornecedor pede</span><b>${esc(n.contrapartida || '—')}</b></div>
+        ${n.obs ? `<div style="grid-column:1/-1"><span class="muted">Observação</span><b>${esc(n.obs)}</b></div>` : ''}
+      </div>
+      ${aberta && (o || a) ? `<div class="d-sec">Orçamento de ${esc(n.comprador || '')} no mês</div>
+        <div class="neg-orc-linha">${o && o.livre != null ? `
+          <span>Orçamento <b>${R0(o.meta)}</b></span><span>Comprado <b>${R0(o.comprado + (o.pendentes || 0))}</b></span>
+          <span>Outras negociações <b>${R0(o.em_negociacao)}</b></span>
+          <span>Livre depois desta <b class="${a && a.livre_depois < 0 ? 'neg-ruim' : 'neg-bom'}">${R0(a ? a.livre_depois : null)}</b></span>`
+          : '<span class="muted">Sem orçamento definido para este comprador no mês.</span>'}
+          <span>Alçada <b>${a && a.sem_limite ? 'sem limite' : (a && a.alcada ? R0(a.alcada) : 'não definida')}</b></span></div>` : ''}
+      ${acoes.length || j.pode_editar ? `<div class="neg-acoes">
+        ${acoes.map(x => `<button class="btn ${x === (acoes.includes('liberar') ? 'liberar' : 'fechar') ? 'primary' : ''}" data-acao="${x}">${ROTULO_ACAO[x] || x}</button>`).join('')}
+        ${j.pode_editar ? '<button class="btn" data-acao="editar">Editar</button>' : ''}
+      </div>
+      <div id="neg-perda" class="neg-perda" hidden><select id="neg-motivo"><option value="">Por que não fechou?</option>${Object.entries(c.motivos_perda || {}).map(([k, r]) => `<option value="${k}">${esc(r)}</option>`).join('')}</select><button class="btn" id="neg-perda-ok">Confirmar</button></div>
+      ${acoes.includes('fechar') ? '<div class="neg-mini muted" style="margin-top:6px">"Fechar negócio" abre o pedido de compra já preenchido. <a href="#" id="neg-fechar-sem">Fechar sem gerar pedido</a></div>' : ''}` : ''}
+      <div class="d-sec">Conversa</div>
+      <ul class="neg-hist">${(n.eventos || []).map(e => `<li><div class="neg-hist-q">${esc(e.usuario_nome || '—')} · ${horaBR(e.quando)}${e.para_status && e.para_status !== e.de_status ? ' · ' + badge(e.para_status) : ''}</div>${esc(e.texto || '')}</li>`).join('')}</ul>
+      ${(j.acoes || []).includes('comentar') ? `<div class="neg-coment"><input type="text" id="neg-texto" maxlength="1000" placeholder="${c.papel === 'gestor' ? 'Orientar o comprador…' : 'Escrever na conversa…'}"><button class="btn" id="neg-coment-ok">Enviar</button></div>` : ''}`;
+    dr.querySelector('.d-close').onclick = closeDrawer;
+    const texto = () => ($('#neg-texto') ? $('#neg-texto').value.trim() : '');
+    const agir = async (acao, extra) => {
+      try { await enviar(`/negociacao/api/negociacoes/${n.id}/acao`, { acao, texto: texto(), ...(extra || {}) }); }
+      catch (e) { toast(e.message, true); return false; }
+      toast('Feito ✓'); NEG.lista = []; await abrirDetalhe(n.id); if (S.view === 'neg_lista') renderLista(); if (S.view === 'neg_painel') renderPainel();
+      return true;
+    };
+    dr.querySelectorAll('[data-acao]').forEach(b => b.onclick = () => {
+      const a = b.dataset.acao;
+      if (a === 'editar') { closeDrawer(); abrirForm(n); return; }
+      if (a === 'nao_fechou') { $('#neg-perda').hidden = false; $('#neg-motivo').focus(); return; }
+      if (a === 'renegociar' && !texto()) { toast('Escreva a orientação para o comprador na conversa.', true); $('#neg-texto').focus(); return; }
+      if (a === 'fechar') { fecharComPedido(n); return; }
+      agir(a);
+    });
+    const po = $('#neg-perda-ok'); if (po) po.onclick = () => { const m = $('#neg-motivo').value; if (!m) { toast('Escolha o motivo.', true); return; } agir('nao_fechou', { motivo_perda: m }); };
+    const fs = $('#neg-fechar-sem'); if (fs) fs.onclick = e => { e.preventDefault(); if (confirm('Fechar sem gerar o pedido de compra aqui?')) agir('fechar'); };
+    const co = $('#neg-coment-ok'); if (co) co.onclick = () => { if (!texto()) return; agir('comentar'); };
+    const ti = $('#neg-texto'); if (ti) ti.onkeydown = e => { if (e.key === 'Enter' && texto()) agir('comentar'); };
+  }
+
+  /* Fechar = o pedido de compra que o comprador já conhece (caixas, impostos, PDF, planilha do
+     ERP), preenchido com o que foi negociado. O negócio só fica "fechado" quando o pedido é
+     LANÇADO — fechar o modal sem lançar deixa a negociação como estava. */
+  function fecharComPedido(n) {
+    if (typeof modalPedido !== 'function') { toast('Pedido de compra indisponível nesta tela.', true); return; }
+    closeDrawer();
+    const idx = new Map((S.produtosAll || []).map(p => [p.codprod, p]));
+    const itens = n.itens.map(it => {
+      const p = idx.get(it.codprod);
+      const base = p && typeof _prodItem === 'function' ? _prodItem(p, +it.qt_un)
+        : { codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx };
+      return { ...base, qtd: +it.qt_un, custo_unit: +it.custo_un, perc_ipi: it.perc_ipi, perc_st: it.perc_st };
+    });
+    modalPedido({
+      fornecedor: n.fornecedor, codfornec: n.codfornec, itens,
+      onLancado: async pid => {
+        try {
+          await enviar(`/negociacao/api/negociacoes/${n.id}/acao`, { acao: 'fechar', pedido_id: pid, texto: pid ? `Pedido de compra nº ${pid} lançado.` : '' });
+          toast('Negócio fechado e pedido lançado ✓');
+        } catch (e) { toast('Pedido lançado, mas a negociação não fechou: ' + e.message, true); }
+        NEG.lista = []; if (S.view === 'neg_lista') renderLista(); if (S.view === 'neg_painel') renderPainel();
+      },
+    });
+  }
+
+  // ═════════════════════════ REGISTRAR / EDITAR (tela cheia) ═════════════════════════
+  const RASCUNHO = 'joga:neg:rascunho';
+  let F = null;   // estado do formulário
+
+  function novoEstado(neg) {
+    return {
+      id: neg ? neg.id : null, codfornec: neg ? neg.codfornec : null, fornecedor: neg ? neg.fornecedor : '',
+      codcomprador: neg ? neg.codcomprador : null, tipo: neg ? neg.tipo : 'regular',
+      entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', prazo: neg ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
+      verba: neg && neg.verba_valor ? neg.verba_valor : '', verbaMotivo: neg ? neg.verba_motivo || '' : '',
+      verbaVenc: neg ? (neg.verba_vencimento || '').slice(0, 10) : '', contra: neg ? neg.contrapartida || '' : '', obs: neg ? neg.obs || '' : '',
+      q: (neg && neg.itens || []).reduce((m, it) => (m[it.codprod] = { qt: +it.qt_un, custo: +it.custo_un }, m), {}),
+      filtro: '', soSug: false, sujo: false, dados: null, orc: null, carregando: false,
+      editItens: neg ? neg.itens : null,
     };
   }
 
-  window.VIEWS_EXTRA = {
-    neg_painel: emBreve('neg_painel', 'Painel do gestor',
-      'Quanto ainda dá para comprar no mês, o que está em negociação e o que precisa da sua decisão.'),
-    neg_lista: emBreve('neg_lista', 'Negociações',
-      'Registro da negociação a partir do fornecedor, com orçamento, cobertura e prazo à vista.'),
-    neg_cotacoes: emBreve('neg_cotacoes', 'Cotações',
-      'Cotação com link para o fornecedor responder pelo celular.'),
-  };
+  function salvarRascunho() {
+    if (!F || F.id || !F.codfornec) return;
+    try { localStorage.setItem(RASCUNHO, JSON.stringify({ ...F, dados: null, orc: null, quando: Date.now() })); } catch (e) { /* sem espaço: segue */ }
+  }
+  const limparRascunho = () => { try { localStorage.removeItem(RASCUNHO); } catch (e) { /* nada */ } };
+
+  async function abrirForm(neg) {
+    const c = await contexto();
+    if (c.papel === 'leitura') { toast('Seu acesso é de leitura.', true); return; }
+    F = novoEstado(neg);
+    if (!neg) {
+      let r = null; try { r = JSON.parse(localStorage.getItem(RASCUNHO) || 'null'); } catch (e) { r = null; }
+      if (r && r.codfornec && confirm(`Você tem uma negociação não salva com ${r.fornecedor}. Continuar de onde parou?`)) {
+        F = { ...novoEstado(), ...r, dados: null, orc: null, sujo: true };
+      } else if (r) limparRascunho();
+    }
+    let tela = $('#neg-tela');
+    if (!tela) { tela = document.createElement('div'); tela.id = 'neg-tela'; tela.className = 'neg-tela'; document.body.appendChild(tela); }
+    tela.hidden = false; document.documentElement.classList.add('neg-tela-aberta');
+    pintarForm(c);
+    if (F.codfornec) carregarFornecedor(c);
+    else setTimeout(() => { const i = $('#nf-forn'); if (i) i.focus(); }, 30);
+  }
+
+  function fecharForm(forcar) {
+    if (!forcar && F && F.sujo && !confirm('Sair sem salvar? O rascunho fica guardado neste navegador.')) return;
+    const t = $('#neg-tela'); if (t) { t.hidden = true; t.innerHTML = ''; }
+    document.documentElement.classList.remove('neg-tela-aberta');
+    F = null;
+  }
+
+  // Esc fecha a tela de registro ANTES do handler do Compras (que fecharia o drawer de trás)
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && F && !$('#neg-tela').hidden) { e.stopImmediatePropagation(); fecharForm(); }
+  }, true);
+
+  async function carregarFornecedor(c) {
+    F.carregando = true; pintarCorpo(c);
+    try {
+      const j = await getJSON(`/negociacao/api/fornecedor/${F.codfornec}?${qs({ unidade: unidade() })}`);
+      F.dados = j; F.fornecedor = j.fornecedor.fornecedor;
+      if (!F.codcomprador) F.codcomprador = c.papel === 'comprador' ? c.codcomprador : j.fornecedor.codcomprador;
+      if (!F.entrega) {
+        const lead = (j.lead && j.lead.confiavel && j.lead.lead_real) || j.fornecedor.prazo_cadastro || 7;
+        F.entrega = maisDias(Math.round(lead));
+      }
+      // ao editar: item que saiu da lista do fornecedor (fora de linha) continua na negociação
+      (F.editItens || []).forEach(it => {
+        if (!j.itens.some(p => p.codprod === it.codprod)) j.itens.unshift({ codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx, caixa: it.qtunitcx, custo_ult_ent: it.custo_ref, preco_venda: it.preco_venda, perc_ipi: it.perc_ipi, perc_st: it.perc_st, fora_da_lista: true });
+      });
+      if (!NEG.lista.length) await carregarLista().catch(() => []);
+      await carregarOrcamento();
+    } catch (e) { toast('Não foi possível carregar o fornecedor: ' + e.message, true); }
+    F.carregando = false; pintarCorpo(c);
+  }
+
+  async function carregarOrcamento() {
+    if (!F || !F.codcomprador) return;
+    try { F.orc = await getJSON('/negociacao/api/orcamento?' + qs({ codcomprador: F.codcomprador, excluir: F.id, unidade: unidade() })); }
+    catch (e) { F.orc = null; }
+  }
+
+  function itensDoForm() {
+    if (!F.dados) return [];
+    return F.dados.itens.filter(p => F.q[p.codprod] && F.q[p.codprod].qt > 0).map(p => ({
+      codprod: p.codprod, descricao: p.descricao, qt_un: F.q[p.codprod].qt, custo_un: F.q[p.codprod].custo,
+      custo_ref: p.custo_ult_ent || p.custo_unit || null, preco_venda: p.preco_venda || null,
+      qtunitcx: fator(p) > 1 ? fator(p) : null, perc_ipi: p.perc_ipi || 0, perc_st: p.perc_st || 0,
+    }));
+  }
+  const fator = p => +(p.caixa || p.qtunitcx || 0) || 0;
+
+  function pintarForm(c) {
+    const t = $('#neg-tela');
+    t.innerHTML = `<div class="neg-tela-topo">
+        <div><h2 class="neg-h">${F.id ? 'Editar negociação nº ' + F.id : 'Nova negociação'}</h2>
+          <div class="muted">${F.id ? esc(F.fornecedor) : 'Comece pelo fornecedor: os produtos dele vêm com estoque, cobertura e último custo.'}</div></div>
+        <button class="btn" id="nf-fechar" title="Esc">✕ Fechar</button></div>
+      <div id="nf-corpo"></div>`;
+    $('#nf-fechar').onclick = () => fecharForm();
+    pintarCorpo(c);
+  }
+
+  function pintarCorpo(c) {
+    const corpo = $('#nf-corpo'); if (!corpo) return;
+    if (!F.codfornec) {
+      corpo.innerHTML = `<div class="neg-busca-forn"><label class="neg-lbl">Fornecedor</label>
+        <input type="text" id="nf-forn" class="search" placeholder="nome ou código do fornecedor…" autocomplete="off">
+        <div id="nf-forn-res" class="neg-sugestoes"></div></div>`;
+      ligarBuscaFornecedor(c);
+      return;
+    }
+    if (F.carregando || !F.dados) { corpo.innerHTML = LOADER; return; }
+    const d = F.dados, lead = d.lead;
+    const donoForn = d.fornecedor.comprador;
+    const avisoDono = c.papel === 'comprador' && d.fornecedor.codcomprador && d.fornecedor.codcomprador !== c.codcomprador
+      ? `<div class="neg-alerta">Este fornecedor é da carteira de <b>${esc(donoForn)}</b>. A negociação fica com você.</div>` : '';
+    corpo.innerHTML = `<div class="neg-form">
+      <div class="neg-form-esq">
+        ${avisoDono}
+        <div class="neg-forn-linha">
+          <div><span class="neg-lbl">Fornecedor</span><b>${esc(d.fornecedor.fornecedor)}</b>${F.id ? '' : ' <a href="#" id="nf-trocar" class="neg-mini">trocar</a>'}</div>
+          <div><span class="neg-lbl">Comprador</span>${c.papel === 'gestor' ? `<select id="nf-comp" class="fb-control"></select>` : `<b>${esc(c.comprador_nome || '—')}</b>`}</div>
+          <div><span class="neg-lbl">Prazo de entrega</span><b>${lead && lead.lead_real ? `costuma levar ${dec(lead.lead_real, 0)} dias${lead.confiavel ? '' : ' (poucos pedidos)'}` : (d.fornecedor.prazo_cadastro ? `${d.fornecedor.prazo_cadastro} dias (cadastro)` : 'sem histórico')}</b></div>
+        </div>
+        <div class="neg-campos">
+          <div><span class="neg-lbl">Tipo</span><div class="chips">${Object.entries(c.tipos).map(([k, r]) => `<span class="chip ${F.tipo === k ? 'on' : ''}" data-tipo="${k}">${esc(r)}</span>`).join('')}</div></div>
+          <label><span class="neg-lbl">Entrega prevista</span><input type="date" id="nf-entrega" value="${esc(F.entrega)}"></label>
+          <label><span class="neg-lbl">Resposta do fornecedor até</span><input type="date" id="nf-prazo" value="${esc(F.prazo)}"></label>
+        </div>
+        <div class="neg-itens-barra">
+          <input type="text" id="nf-filtro" class="search" placeholder="filtrar produtos do fornecedor…" value="${esc(F.filtro)}">
+          <label class="neg-toggle"><input type="checkbox" id="nf-sosug" ${F.soSug ? 'checked' : ''}> só com sugestão de compra</label>
+          <span class="muted" id="nf-contagem"></span>
+        </div>
+        <div class="tbl-wrap neg-itens"><table><thead><tr>
+          <th>Produto</th><th class="r" title="Disponível hoje">Estoque</th><th class="r" title="Dias de estoque com o disponível + o que já foi pedido">Cobertura</th>
+          <th class="r">Já pedido</th><th class="r" title="Sugestão de compra do Compras — clique para usar">Sugestão</th>
+          <th class="r">Últ. custo</th><th class="r">Venda</th><th class="r neg-col-in">Caixas</th><th class="r neg-col-in">Custo un.</th>
+          <th class="r" title="Cobertura depois de chegar esta compra">Fica com</th></tr></thead>
+          <tbody id="nf-linhas"></tbody></table></div>
+        <div class="neg-campos neg-campos3">
+          <label><span class="neg-lbl">Verba do fornecedor (R$)</span><input type="number" min="0" step="0.01" id="nf-verba" value="${esc(F.verba)}"></label>
+          <label><span class="neg-lbl">Para quê</span><input type="text" id="nf-verba-mot" maxlength="200" placeholder="encarte, rebaixa, ponta de gôndola…" value="${esc(F.verbaMotivo)}"></label>
+          <label><span class="neg-lbl">Vencimento da verba</span><input type="date" id="nf-verba-venc" value="${esc(F.verbaVenc)}"></label>
+        </div>
+        <label class="neg-campo-l"><span class="neg-lbl">O que o fornecedor pede em troca</span><input type="text" id="nf-contra" maxlength="500" placeholder="volume mínimo, outro item, prazo de pagamento…" value="${esc(F.contra)}"></label>
+        <label class="neg-campo-l"><span class="neg-lbl">Observação</span><input type="text" id="nf-obs" maxlength="1000" value="${esc(F.obs)}"></label>
+      </div>
+      <aside class="neg-form-dir" id="nf-muda"></aside>
+    </div>
+    <div class="neg-rodape">
+      <button class="btn" id="nf-cancelar">Cancelar</button>
+      ${c.papel === 'comprador' ? '<button class="btn" id="nf-salvar-aval">Salvar e pedir aval</button>' : ''}
+      <button class="btn primary" id="nf-salvar">Salvar</button>
+    </div>`;
+    // comprador (gestor escolhe; padrão = o do fornecedor)
+    const sel = $('#nf-comp');
+    if (sel) {
+      getJSON('/negociacao/api/compradores').then(j => {
+        sel.innerHTML = (j.compradores || []).map(x => `<option value="${x.codcomprador}" ${x.codcomprador === F.codcomprador ? 'selected' : ''}>${esc(x.comprador)}</option>`).join('');
+      }).catch(() => { sel.innerHTML = `<option value="${F.codcomprador || ''}">${esc(donoForn || '—')}</option>`; });
+      sel.onchange = async () => { F.codcomprador = +sel.value; F.sujo = true; await carregarOrcamento(); pintarMuda(c); };
+    }
+    const tr = $('#nf-trocar'); if (tr) tr.onclick = e => { e.preventDefault(); F = { ...novoEstado(), sujo: false }; pintarForm(c); setTimeout(() => $('#nf-forn') && $('#nf-forn').focus(), 30); };
+    corpo.querySelectorAll('[data-tipo]').forEach(x => x.onclick = () => { F.tipo = x.dataset.tipo; F.sujo = true; corpo.querySelectorAll('[data-tipo]').forEach(y => y.classList.toggle('on', y === x)); salvarRascunho(); });
+    const liga = (id, k, cb) => { const el = $('#' + id); el.oninput = () => { F[k] = el.value; F.sujo = true; salvarRascunho(); if (cb) cb(); }; };
+    liga('nf-entrega', 'entrega', () => pintarMuda(c)); liga('nf-prazo', 'prazo'); liga('nf-verba', 'verba');
+    liga('nf-verba-mot', 'verbaMotivo'); liga('nf-verba-venc', 'verbaVenc'); liga('nf-contra', 'contra'); liga('nf-obs', 'obs');
+    $('#nf-filtro').oninput = e => { F.filtro = e.target.value; pintarLinhas(c); };
+    $('#nf-sosug').onchange = e => { F.soSug = e.target.checked; pintarLinhas(c); };
+    $('#nf-cancelar').onclick = () => fecharForm();
+    $('#nf-salvar').onclick = () => salvar(c, false);
+    const sa = $('#nf-salvar-aval'); if (sa) sa.onclick = () => salvar(c, true);
+    pintarLinhas(c);
+    pintarMuda(c);
+    const primeiro = corpo.querySelector('.nf-cx'); if (primeiro && !F.id) primeiro.focus();
+  }
+
+  function ligarBuscaFornecedor(c) {
+    const inp = $('#nf-forn'), res = $('#nf-forn-res');
+    let timer = null, ultimo = '';
+    const escolher = f => { F.codfornec = f.codfornec; F.fornecedor = f.fornecedor; F.sujo = true; carregarFornecedor(c); };
+    inp.oninput = () => {
+      clearTimeout(timer);
+      const q = inp.value.trim();
+      if (q.length < 2) { res.innerHTML = ''; return; }
+      timer = setTimeout(async () => {
+        ultimo = q;
+        const j = await getJSON('/negociacao/api/fornecedores?' + qs({ q })).catch(() => ({ fornecedores: [] }));
+        if (ultimo !== q) return;
+        const L = j.fornecedores || [];
+        res.innerHTML = L.length ? L.map((f, i) => `<div class="neg-sug ${i === 0 ? 'on' : ''}" data-i="${i}"><b>${esc(f.fornecedor)}</b> <span class="muted">· ${f.codfornec}${f.comprador ? ' · ' + esc(f.comprador) : ''}</span></div>`).join('')
+          : '<div class="muted neg-sug">Nenhum fornecedor encontrado.</div>';
+        res.querySelectorAll('[data-i]').forEach(x => x.onclick = () => escolher(L[+x.dataset.i]));
+        inp.onkeydown = e => {
+          const itens = [...res.querySelectorAll('[data-i]')]; if (!itens.length) return;
+          let i = itens.findIndex(x => x.classList.contains('on'));
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); i = (i + (e.key === 'ArrowDown' ? 1 : itens.length - 1)) % itens.length; itens.forEach((x, k) => x.classList.toggle('on', k === i)); }
+          if (e.key === 'Enter' && i >= 0) { e.preventDefault(); escolher(L[+itens[i].dataset.i]); }
+        };
+      }, 220);
+    };
+  }
+
+  function coberturaDepois(p, qt) {
+    if ((+p.giro_dia || 0) <= 0) return null;
+    // ancorada no `cobertura_proj` do servidor (disponível + já pedido + a liberar), como o modal
+    // de pedido: refazer o absoluto a partir de valores arredondados muda o resultado (ver estoque.js)
+    const base = p.cobertura_proj == null ? 0 : +p.cobertura_proj;
+    return base + (qt || 0) / p.giro_dia;
+  }
+
+  function pintarLinhas(c) {
+    const tb = $('#nf-linhas'); if (!tb) return;
+    const q = (F.filtro || '').toLowerCase();
+    const lista = F.dados.itens.filter(p => (F.q[p.codprod] && F.q[p.codprod].qt > 0) ||
+      ((!F.soSug || (p.sugestao_compra || 0) > 0) && (!q || String(p.codprod).includes(q) || (p.descricao || '').toLowerCase().includes(q))));
+    tb.innerHTML = lista.map(p => {
+      const fx = fator(p), x = F.q[p.codprod] || {}, emCx = fx > 1;
+      const cx = x.qt ? (emCx ? x.qt / fx : x.qt) : '';
+      const zerado = (p.qtdisp || 0) <= 0 && (p.giro_dia || 0) > 0;
+      const cobAgora = (p.giro_dia || 0) > 0 ? (p.cobertura_proj == null ? 0 : p.cobertura_proj) : null;
+      const sugCx = emCx ? (p.sugestao_cx || (p.sugestao_compra ? Math.ceil(p.sugestao_compra / fx) : 0)) : (p.sugestao_compra || 0);
+      return `<tr class="${x.qt > 0 ? 'neg-sel' : ''}" data-cod="${p.codprod}">
+        <td><span class="muted">${p.codprod}</span> ${esc(p.descricao || '')}${p.curva_abc ? ` <span class="neg-curva">${esc(p.curva_abc)}</span>` : ''}${zerado ? ' <span class="neg-tag t-ruim">zerado</span>' : ''}${p.fora_da_lista ? ' <span class="neg-tag">fora da lista</span>' : ''}
+          <div class="neg-sub">${emCx ? 'caixa com ' + int(fx) : 'vendido por unidade'}${p.previsao_entrega ? ' · chega ' + dataBR(p.previsao_entrega) : ''}</div></td>
+        <td class="r num">${p.qtdisp == null ? '—' : (emCx ? dec(p.qtdisp / fx, 0) + ' cx' : int(p.qtdisp))}</td>
+        <td class="r num ${cobAgora != null && cobAgora < 15 ? 'neg-ruim' : ''}">${cobAgora == null ? '<span class="muted">sem giro</span>' : dec(cobAgora, 0) + 'd'}</td>
+        <td class="r num">${(p.qtd_ja_pedida || 0) > 0 ? (emCx ? dec(p.qtd_ja_pedida / fx, 0) + ' cx' : int(p.qtd_ja_pedida)) : '—'}</td>
+        <td class="r num">${sugCx > 0 ? `<a href="#" class="nf-usa" data-cod="${p.codprod}" data-cx="${sugCx}" title="Usar a sugestão">${int(sugCx)}${emCx ? ' cx' : ''}</a>` : '—'}</td>
+        <td class="r num">${p.custo_ult_ent || p.custo_unit ? money(p.custo_ult_ent || p.custo_unit) : '—'}</td>
+        <td class="r num">${p.preco_venda ? money(p.preco_venda) : '—'}</td>
+        <td class="r neg-col-in"><input type="number" min="0" step="${emCx ? '1' : '1'}" class="nf-cx" data-cod="${p.codprod}" value="${cx === '' ? '' : Math.round(cx * 100) / 100}" placeholder="${emCx ? 'cx' : 'un'}"></td>
+        <td class="r neg-col-in"><input type="number" min="0" step="0.0001" class="nf-custo" data-cod="${p.codprod}" value="${x.custo || ''}" placeholder="${p.custo_ult_ent || p.custo_unit ? dec(p.custo_ult_ent || p.custo_unit, 2) : ''}"></td>
+        <td class="r num nf-depois" data-cod="${p.codprod}">${depoisTxt(p, x.qt)}</td></tr>`;
+    }).join('') || '<tr><td colspan="10" class="empty">Nenhum produto com este filtro.</td></tr>';
+    tb.querySelectorAll('.nf-cx').forEach(inp => {
+      inp.oninput = () => mudaQt(c, +inp.dataset.cod, inp.value);
+      inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const t = [...tb.querySelectorAll('.nf-cx')]; const i = t.indexOf(inp); if (t[i + 1]) t[i + 1].focus(); } };
+    });
+    tb.querySelectorAll('.nf-custo').forEach(inp => inp.oninput = () => {
+      const cod = +inp.dataset.cod; F.q[cod] = F.q[cod] || { qt: 0, custo: 0 }; F.q[cod].custo = +inp.value || 0; F.sujo = true; salvarRascunho(); pintarMuda(c);
+    });
+    tb.querySelectorAll('.nf-usa').forEach(a => a.onclick = e => {
+      e.preventDefault(); const inp = tb.querySelector(`.nf-cx[data-cod="${a.dataset.cod}"]`); inp.value = a.dataset.cx; mudaQt(c, +a.dataset.cod, a.dataset.cx); inp.focus();
+    });
+    contagem();
+  }
+
+  function depoisTxt(p, qt) {
+    if (!(qt > 0)) return '<span class="muted">—</span>';
+    const d = coberturaDepois(p, qt);
+    if (d == null) return '<span class="muted" title="Item sem giro: não dá para medir em dias">sem giro</span>';
+    return `<span class="${d > 120 ? 'neg-ruim' : ''}" title="${d > 120 ? 'Mais de 4 meses de estoque' : ''}">${dec(d, 0)}d</span>`;
+  }
+
+  function mudaQt(c, cod, valor) {
+    const p = F.dados.itens.find(x => x.codprod === cod); if (!p) return;
+    const fx = fator(p), n = Math.max(0, +valor || 0);
+    F.q[cod] = F.q[cod] || { qt: 0, custo: 0 };
+    F.q[cod].qt = fx > 1 ? n * fx : n;            // gravado SEMPRE em unidades
+    if (n > 0 && !F.q[cod].custo) {             // custo começa no da última compra (o comprador ajusta)
+      F.q[cod].custo = +(p.custo_ult_ent || p.custo_unit || 0);
+      const ci = document.querySelector(`.nf-custo[data-cod="${cod}"]`); if (ci && F.q[cod].custo) ci.value = F.q[cod].custo;
+    }
+    F.sujo = true; salvarRascunho();
+    const tr = document.querySelector(`#nf-linhas tr[data-cod="${cod}"]`);
+    if (tr) { tr.classList.toggle('neg-sel', F.q[cod].qt > 0); tr.querySelector('.nf-depois').innerHTML = depoisTxt(p, F.q[cod].qt); }
+    contagem(); pintarMuda(c);
+  }
+
+  function contagem() {
+    const el = $('#nf-contagem'); if (!el || !F.dados) return;
+    const n = itensDoForm().length;
+    el.textContent = n ? `${n} ${n === 1 ? 'produto' : 'produtos'} na negociação` : `${F.dados.itens.length} produtos do fornecedor`;
+  }
+
+  function motivosLocais(nf) {
+    const o = F.orc && F.orc.orcamento, out = [];
+    const alc = F.orc && F.orc.alcada, sem = F.orc && F.orc.sem_limite;
+    if (!sem && alc != null && nf > alc + 0.01) out.push(`passa da alçada (${R0(alc)}) em ${R0(nf - alc)}`);
+    if (o && o.livre != null && o.livre - nf < -0.01) out.push(`estoura o orçamento do mês em ${R0(nf - o.livre)}`);
+    return out;
+  }
+
+  function pintarMuda(c) {
+    const el = $('#nf-muda'); if (!el || !F.dados) return;
+    const itens = itensDoForm(), v = valores(itens), o = F.orc && F.orc.orcamento;
+    const motivos = motivosLocais(v.nf);
+    // mesmo produto em outra negociação aberta (canibalização)
+    const meus = new Set(itens.map(i => i.codprod));
+    const confl = NEG.lista.filter(n => ABERTOS.includes(n.status) && n.id !== F.id && (n.codprods || []).some(cp => meus.has(cp)));
+    // entrega antes do prazo que o fornecedor costuma levar
+    const lead = F.dados.lead && F.dados.lead.lead_real;
+    const diasAte = F.entrega ? Math.round((new Date(F.entrega + 'T12:00') - new Date(hojeISO() + 'T12:00')) / 864e5) : null;
+    const excesso = itens.map(i => [i, F.dados.itens.find(p => p.codprod === i.codprod)]).filter(([i, p]) => p && (coberturaDepois(p, i.qt_un) || 0) > 120);
+    const livreDepois = o && o.livre != null ? o.livre - v.nf : null;
+    const alc = F.orc ? F.orc.alcada : null;
+    el.innerHTML = `<h3 class="neg-h3">O que esta compra muda</h3>
+      ${itens.length ? '' : '<div class="muted neg-mini">Digite as caixas nos produtos negociados. Os números aparecem aqui.</div>'}
+      <dl class="neg-muda">
+        <dt>Valor com impostos</dt><dd>${R0(v.nf)}</dd>
+        <dt>Mercadoria</dt><dd class="neg-dd-menor">${R0(v.merc)}</dd>
+        <dt>Contra a última compra</dt><dd>${v.economia == null ? '—' : (Math.abs(v.economia) < 0.5 ? '<span class="muted">igual à última compra</span>' : v.economia > 0 ? `<span class="neg-bom">economia de ${R0(v.economia)}</span>` : `<span class="neg-ruim">${R0(-v.economia)} a mais</span>`)}</dd>
+        <dt>Margem prevista</dt><dd>${v.margem == null ? '—' : dec(v.margem, 1) + '%'}</dd>
+        <dt>Orçamento livre de ${esc((o && o.comprador) || 'comprador')} depois</dt>
+        <dd>${o && o.livre != null ? `<span class="${livreDepois < 0 ? 'neg-ruim' : ''}">${R0(livreDepois)}</span><div class="neg-mini muted">de ${R0(o.meta)} no mês · comprado ${R0(o.comprado + (o.pendentes || 0))} · outras negociações ${R0(o.em_negociacao)}</div>` : '<span class="muted neg-mini">sem orçamento definido no mês</span>'}</dd>
+        <dt>Alçada do comprador</dt><dd class="neg-dd-menor">${F.orc && F.orc.sem_limite ? 'sem limite' : (alc != null ? R0(alc) + ' por negociação' : 'não definida')}</dd>
+      </dl>
+      ${motivos.length ? `<div class="neg-alerta a-gestor"><b>Vai para o gestor:</b> ${motivos.map(esc).join('; ')}.${c.papel === 'gestor' ? ' Você é o gestor: fica liberada para fechar.' : ''}</div>`
+        : (itens.length ? `<div class="neg-alerta a-ok">${c.papel === 'gestor' ? 'Dentro do orçamento e da alçada do comprador.' : 'Dentro da sua alçada e do orçamento: você fecha sozinho.'}</div>` : '')}
+      ${confl.map(n => `<div class="neg-alerta a-ruim"><b>Produto já em negociação</b> com ${esc(n.fornecedor)} (${esc(n.comprador || '—')}, ${R0(n.valor_nf)}). Fechar as duas pode dobrar a compra.</div>`).join('')}
+      ${excesso.length ? `<div class="neg-alerta">${excesso.length === 1 ? '1 produto fica' : excesso.length + ' produtos ficam'} com mais de 4 meses de estoque: ${excesso.slice(0, 3).map(([i]) => esc((i.descricao || '').split(' ').slice(0, 3).join(' '))).join(', ')}${excesso.length > 3 ? '…' : ''}.</div>` : ''}
+      ${lead && diasAte != null && diasAte < lead ? `<div class="neg-alerta">A entrega pedida é em ${diasAte} dias, mas este fornecedor costuma levar ${dec(lead, 0)}.</div>` : ''}`;
+    const bs = $('#nf-salvar'); if (bs) bs.textContent = motivos.length && c.papel !== 'gestor' ? 'Salvar e enviar ao gestor' : 'Salvar';
+    const ba = $('#nf-salvar-aval'); if (ba) ba.hidden = !!motivos.length;
+  }
+
+  async function salvar(c, pedirAval) {
+    const itens = itensDoForm();
+    if (!itens.length) { toast('Digite as caixas de ao menos um produto.', true); return; }
+    const semCusto = itens.find(i => !(i.custo_un > 0));
+    if (semCusto) { toast('Falta o custo de ' + (semCusto.descricao || semCusto.codprod) + '.', true); return; }
+    const body = {
+      unidade: unidade(), codfornec: F.codfornec, codcomprador: F.codcomprador, tipo: F.tipo,
+      entrega_prevista: F.entrega || null, prazo_resposta: F.prazo || null, contrapartida: F.contra, obs: F.obs,
+      verba_valor: F.verba || null, verba_motivo: F.verbaMotivo, verba_vencimento: F.verbaVenc || null,
+      itens, pedir_aval: !!pedirAval,
+    };
+    const botoes = document.querySelectorAll('.neg-rodape .btn'); botoes.forEach(b => b.disabled = true);
+    try {
+      const r = F.id ? await enviar('/negociacao/api/negociacoes/' + F.id, body, 'PUT') : await enviar('/negociacao/api/negociacoes', body);
+      limparRascunho();
+      const id = r.id;
+      fecharForm(true);
+      toast(r.status === 'gestor' ? 'Salva e enviada ao gestor ✓' : 'Negociação salva ✓');
+      NEG.filtro.sit = 'andamento'; NEG.lista = [];
+      if (S.view !== 'neg_lista') { S.view = 'neg_lista'; render(); } else renderLista();
+      abrirDetalhe(id);
+    } catch (e) {
+      toast(e.message, true);
+      botoes.forEach(b => b.disabled = false);
+    }
+  }
+
+  // ═════════════════════════ PAINEL (fase 1: o que espera decisão + alçadas) ═════════════════════════
+  async function renderPainel() {
+    const el = $('#v-neg_painel');
+    el.innerHTML = LOADER;
+    try {
+      const c = await contexto();
+      await carregarLista();
+      if (c.papel === 'gestor') return pintarPainelGestor(c, el);
+      return pintarPainelComprador(c, el);
+    } catch (e) {
+      el.innerHTML = `<div class="empty">Não foi possível abrir o painel (${esc(e.message)}).</div>`;
+    }
+  }
+
+  function listaCurta(titulo, arr, vazio) {
+    return `<div class="panel"><h3>${esc(titulo)} <span class="muted">${arr.length || ''}</span></h3>
+      ${arr.length ? `<div class="neg-curta">${arr.map(n => `<div class="neg-curta-l" data-id="${n.id}" tabindex="0">
+        <div><b>${esc(n.fornecedor)}</b><div class="neg-sub">${esc(n.comprador || '—')} · ${esc(n.primeiro || '')}${n.n_itens > 1 ? ` e mais ${n.n_itens - 1}` : ''}</div></div>
+        <div class="r"><b class="num">${R0(n.valor_nf)}</b><div class="neg-sub">${badge(n.status)}</div></div></div>`).join('')}</div>`
+        : `<div class="muted neg-mini">${esc(vazio)}</div>`}</div>`;
+  }
+
+  function ligarCurtas(el) {
+    el.querySelectorAll('.neg-curta-l').forEach(x => {
+      x.onclick = () => abrirDetalhe(+x.dataset.id);
+      x.onkeydown = e => { if (e.key === 'Enter') abrirDetalhe(+x.dataset.id); };
+    });
+  }
+
+  async function pintarPainelGestor(c, el) {
+    const L = NEG.lista, esperando = L.filter(n => n.status === 'gestor');
+    const vencidas = L.filter(n => ABERTOS.includes(n.status) && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO());
+    el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Painel do gestor</h2>
+        <div class="muted">O que precisa da sua decisão e quanto cada comprador pode fechar sozinho.</div></div></div>
+      <div class="neg-duas">${listaCurta('Esperando você', esperando, 'Nenhuma negociação esperando liberação.')}
+        ${listaCurta('Fornecedor não respondeu no prazo', vencidas, 'Nenhum prazo de resposta vencido.')}</div>
+      <div class="panel" id="neg-comps"><h3>Compradores: orçamento do mês e alçada</h3>${LOADER}</div>`;
+    ligarCurtas(el);
+    try {
+      const j = await getJSON('/negociacao/api/compradores?' + qs({ unidade: unidade() }));
+      const box = $('#neg-comps');
+      box.innerHTML = `<h3>Compradores: orçamento do mês e alçada</h3>
+        <div class="neg-padrao"><span>Alçada padrão (quem não tem a sua):</span>
+          <input type="number" min="0" step="1000" id="neg-padrao" value="${j.alcada_padrao || ''}" placeholder="sem alçada padrão">
+          <button class="btn sm" id="neg-padrao-ok">Salvar</button>
+          <span class="muted neg-mini">Passou da alçada, a negociação vai para você antes de fechar.</span></div>
+        <div class="tbl-wrap"><table><thead><tr><th>Comprador</th><th class="r">Orçamento do mês</th><th class="r">Comprado</th>
+          <th class="r">Em negociação</th><th class="r">Livre</th><th class="r">Abertas</th><th class="r">Alçada por negociação</th><th>Sem limite</th><th></th></tr></thead><tbody>
+          ${(j.compradores || []).map(x => { const o = x.orcamento || {}; return `<tr data-cod="${x.codcomprador}">
+            <td><b>${esc(x.comprador)}</b></td>
+            <td class="r num">${o.meta ? R0(o.meta) : '—'}</td><td class="r num">${o.meta ? R0((o.comprado || 0) + (o.pendentes || 0)) : '—'}</td>
+            <td class="r num">${R0(o.em_negociacao || 0)}</td>
+            <td class="r num ${o.livre != null && o.livre < 0 ? 'neg-ruim' : ''}">${o.livre == null ? '—' : R0(o.livre)}</td>
+            <td class="r num">${int(x.n_abertas)}</td>
+            <td class="r"><input type="number" min="0" step="1000" class="neg-alc" value="${x.alcada || ''}" placeholder="${j.alcada_padrao ? 'padrão ' + int(j.alcada_padrao) : 'não definida'}"></td>
+            <td><input type="checkbox" class="neg-sem" ${x.sem_limite ? 'checked' : ''}></td>
+            <td><button class="btn sm neg-alc-ok">Salvar</button></td></tr>`; }).join('')}
+        </tbody></table></div>`;
+      $('#neg-padrao-ok').onclick = async () => {
+        try { await enviar('/negociacao/api/config', { alcada_padrao: $('#neg-padrao').value || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
+        catch (e) { toast(e.message, true); }
+      };
+      box.querySelectorAll('tr[data-cod]').forEach(tr => {
+        tr.querySelector('.neg-alc-ok').onclick = async () => {
+          try {
+            await enviar('/negociacao/api/compradores/' + tr.dataset.cod, { alcada: tr.querySelector('.neg-alc').value || null, sem_limite: tr.querySelector('.neg-sem').checked }, 'PUT');
+            NEG.ctx = null; toast('Alçada salva ✓');
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+    } catch (e) { $('#neg-comps').innerHTML = `<h3>Compradores</h3><div class="empty">${esc(e.message)}</div>`; }
+  }
+
+  async function pintarPainelComprador(c, el) {
+    const L = NEG.lista;
+    const minhas = st => L.filter(n => st.includes(n.status));
+    el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">${c.papel === 'comprador' ? 'Meu mês' : 'Painel'}</h2>
+        <div class="muted">${c.papel === 'comprador' ? 'Quanto você ainda pode comprar e o que está parado.' : 'Visão de leitura das negociações.'}</div></div>
+        ${c.papel === 'comprador' ? '<button class="btn primary" id="neg-nova2">＋ Nova negociação</button>' : ''}</div>
+      ${c.papel === 'comprador' ? `<div class="kpi-grid" id="neg-meu-orc">${LOADER}</div>` : ''}
+      <div class="neg-duas">${listaCurta('Esperando o gestor', minhas(['gestor']), 'Nada esperando o gestor.')}
+        ${listaCurta('Liberadas para fechar', minhas(['liberada']), 'Nenhuma liberada esperando você.')}</div>
+      ${listaCurta('Esperando fornecedor', minhas(['fornecedor']), 'Nenhuma esperando resposta de fornecedor.')}`;
+    ligarCurtas(el);
+    const nv = $('#neg-nova2'); if (nv) nv.onclick = () => abrirForm();
+    if (c.papel !== 'comprador') return;
+    try {
+      const j = await getJSON('/negociacao/api/orcamento?' + qs({ unidade: unidade() }));
+      const o = j.orcamento;
+      $('#neg-meu-orc').innerHTML = o && o.livre != null ? `
+        ${kpiSimples('Orçamento do mês', R0(o.meta))}${kpiSimples('Comprado', R0(o.comprado + (o.pendentes || 0)))}
+        ${kpiSimples('Em negociação', R0(o.em_negociacao))}${kpiSimples('Livre', R0(o.livre), o.livre < 0 ? 'var(--red)' : 'var(--green)')}
+        ${kpiSimples('Sua alçada', j.sem_limite ? 'sem limite' : (j.alcada ? R0(j.alcada) : 'não definida'))}`
+        : `${kpiSimples('Orçamento do mês', 'não definido')}${kpiSimples('Sua alçada', j.sem_limite ? 'sem limite' : (j.alcada ? R0(j.alcada) : 'não definida'))}`;
+    } catch (e) { $('#neg-meu-orc').innerHTML = ''; }
+  }
+  const kpiSimples = (r, v, cor) => `<div class="card kpi"><div class="k-label">${esc(r)}</div><div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${v}</div></div>`;
+
+  function renderCotacoes() {
+    $('#v-neg_cotacoes').innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Cotações</h2>
+      <div class="muted">Cotação com link para o fornecedor responder pelo celular — chega na próxima etapa.</div></div></div>`;
+  }
+
+  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes };
 })();

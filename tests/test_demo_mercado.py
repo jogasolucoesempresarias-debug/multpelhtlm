@@ -29,6 +29,7 @@ print(json.dumps({
     "perfil": P.PERFIL, "filiais": P.FILIAIS, "n_compradores": len(c),
     "forn_multicategoria": sum(1 for ds in deptos_do_forn.values() if len(ds) > 1),
     "forn_sem_item": len(f) - len(deptos_do_forn),
+    "nomes_repetidos": len(f) - len({x[1] for x in f}),
     "comprador_diferente_do_forn": sum(1 for x in p if x["codcomprador"] != fn[x["codfornec"]][3]),
     "deptos": sorted(dep.values()),
     "hortifruti_com_marca": sum(1 for x in p if dep[x["codepto"]] == "HORTIFRUTI" and x["marca"]),
@@ -55,6 +56,7 @@ def test_mercado_cada_fornecedor_vende_uma_categoria_so():
     assert m["forn_multicategoria"] == 0
     assert m["forn_sem_item"] == 0, "fornecedor sem produto abriria a negociação vazia"
     assert m["comprador_diferente_do_forn"] == 0
+    assert m["nomes_repetidos"] == 0, "a negociação começa buscando o fornecedor pelo nome"
 
 
 def test_mercado_tem_setores_de_supermercado_e_quatro_compradores():

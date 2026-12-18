@@ -126,11 +126,19 @@ def _gen_fornecedores_mercado(compradores):
     deptos = _DEPTOS_GERADOS
     seq = [d for d in deptos for _ in range(3 if d[0] in (2, 3, 5, 50) else 1)]
     _FORN_POR_DEPTO.clear()
-    out = []
+    out, usados = [], set()
     for i in range(P.N_FORNECEDORES):
         dp = seq[i % len(seq)]
-        termo = rng.choice(_TERMO_FORN.get(dp[1], ["ALIMENTOS"]))
-        nome = f"{rng.choice(RAZAO_NOMES)} {termo}"
+        # nome ÚNICO: a negociação começa buscando o fornecedor pelo nome, e três "ALIANCA
+        # ALIMENTOS" na lista fariam o comprador escolher no escuro
+        for _ in range(40):
+            termo = rng.choice(_TERMO_FORN.get(dp[1], ["ALIMENTOS"]))
+            nome = f"{rng.choice(RAZAO_NOMES)} {termo}"
+            if nome not in usados:
+                break
+        else:
+            nome = f"{nome} {len(usados)}"
+        usados.add(nome)
         uf = rng.choice(["ES", "ES", "ES", "SP", "MG", "RJ"])
         cidade = rng.choice(CIDADES.get(uf, ["SAO PAULO"]))
         comprador = compradores[SETOR_DO_DEPTO.get(dp[1], 0) % len(compradores)][0]

@@ -3494,9 +3494,11 @@ function modalPedido(opts){
       perc_ipi:x.perc_ipi==null?null:+x.perc_ipi, perc_st:x.perc_st==null?null:+x.perc_st}));
     const valor=itens.length?total():(+$('#pd-valor').value||0);
     const valor_nf=itens.length?totalNF():valor;
-    await postJSON('/estoque/api/pedidos',{data_pedido:$('#pd-data').value,comprador:comp,codfornec:match?match.codfornec:(opts.codfornec||null),
+    const lancado=await postJSON('/estoque/api/pedidos',{data_pedido:$('#pd-data').value,comprador:comp,codfornec:match?match.codfornec:(opts.codfornec||null),
       fornecedor:match?match.fornecedor:nome,n_pedido:$('#pd-num').value,valor,valor_nf,prazo_dias:+$('#pd-prazo').value||null,itens:itensPayload});
-    closeModal(); toast('Pedido lançado ✓'); if(S.view==='orcamento')renderOrcamento(); };
+    closeModal(); toast('Pedido lançado ✓'); if(S.view==='orcamento')renderOrcamento();
+    // quem abriu o modal pode querer saber o pedido que nasceu (ex.: a negociação que fecha nele)
+    if(typeof opts.onLancado==='function'){ try{ opts.onLancado(lancado&&lancado.id); }catch(e){ console.error(e); } } };
 }
 function modalPedidoFornecedor(gr){ // "Gerar pedido" da Reposição → construtor com itens pré-preenchidos editáveis
   // _prodItem(p) (sem qtd) usa a sugestão CEILADA em unidades — nunca fracionária (ver _prodItem)

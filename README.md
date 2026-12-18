@@ -795,6 +795,31 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
   login.
 - **Regras do desenho:** quantidade sempre em UNIDADES (caixa é só visão); histórico da negociação
   só recebe inclusão; alçada fica no COMPRADOR (código), não no login.
+- **Fase 1 (registrar → aval → fechar):**
+  - **Registro a partir do FORNECEDOR** (`/negociacao/api/fornecedor/<cod>`): os produtos dele com a
+    ficha do Compras (`_build_produtos`), ruptura primeiro; o comprador digita caixas e custo e vê
+    ao vivo valor com impostos, contra a última compra, margem, cobertura depois (ancorada no
+    `cobertura_proj`, como o modal de pedido), orçamento livre, alçada, mesmo produto em outra
+    negociação e entrega antes do prazo real do fornecedor. Rascunho guardado no navegador.
+  - **Orçamento livre** = meta − comprado (a MESMA `core.orcamento_winthor` da aba Orçamento) −
+    pedidos da plataforma ainda não sincronizados − outras negociações abertas do comprador.
+    ⚠️ Os pendentes da plataforma entram aqui (na aba eles ficam à parte): sem isso, fechar uma
+    negociação — que vira pedido pendente — faria o livre SUBIR.
+  - **Vai sozinha para o gestor** quando passa da alçada (R$ com impostos, por negociação) ou
+    estoura o orçamento; o comprador não fecha sem a liberação cobrindo o valor atual; editar para
+    MAIS depois de liberado volta ao gestor, para menos não. Regras em `core.transicao` /
+    `core.status_ao_salvar` — o servidor decide, a tela só espelha.
+  - **Fechar = o modal de pedido do Compras** preenchido com o negociado; a negociação só fecha
+    quando o pedido é LANÇADO (`opts.onLancado` no `modalPedido`, gancho inerte para as outras
+    telas) e guarda o `pedido_id`.
+  - **Painel do gestor (fase 1):** o que espera a decisão dele + orçamento e alçada de cada
+    comprador (alçada padrão e por comprador, com "sem limite"; mudança vai ao `multpel_log`).
+  - ⚠️ **Dois defeitos de tela achados no navegador, travados por teste:** `classList.remove`
+    dentro de MutationObserver regrava o atributo e redispara o observador (laço que congelava a
+    aba ao fechar o detalhe); `display:flex` numa classe anula o atributo `hidden`. O segundo é o
+    mesmo defeito do botão do chat do Compras (`.ia-fab`), que aparece mesmo com a IA desligada —
+    na `main`, fora desta branch.
+  - Gate: `tests/test_negociacao_fase1.py` (regras puras + fluxo pela API com o ERP simulado).
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai
