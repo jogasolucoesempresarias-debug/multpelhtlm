@@ -13,9 +13,11 @@ O comprador de cada setor é MEDIDO na base (o que tem fornecedor do setor), nã
 
 Uso:  DEMO_SEED=1 DEMO_USUARIOS_SENHA=... DB_NAME=joga_demo python -X utf8 _seed_demo/seed_mercado_demo.py
 """
+import argparse
 import json
 import os
 import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -60,11 +62,242 @@ def _upsert(cur, email, nome, senha, role="viewer", codcomprador=None, gestor=Fa
                      json.dumps(["compras"]), "compras"))
 
 
+# ───────────────────────── orçamento, alçada e negociações de exemplo ─────────────────────────
+# Orçamento "por comprador" (ORCAMENTO_MODELO=comprador): fração da venda de 30 dias do setor,
+# diferente por comprador para o painel ter quem sobra e quem aperta.
+FATOR_META = {0: 0.62, 1: 0.70, 2: 0.55, 3: 0.72}
+# alçada: o sênior da mercearia fecha mais sozinho, o de limpeza é o novato
+ALCADA_PADRAO = 20000
+ALCADA_POR_SETOR = {0: 60000, 2: 12000}
+
+
+def _compradores(cur):
+    """[(cod, nome)] na ordem do gerador (40, 41, 42, 43 = setores 0..3)."""
+    cur.execute("SELECT matricula, nome FROM pcempr ORDER BY matricula")
+    return cur.fetchall()
+
+
+def _meses(hoje):
+    atual = hoje.strftime("%Y-%m")
+    ant = (hoje.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    return atual, ant
+
+
+def _metas(cur, hoje, so_faltantes=True):
+    """Orçamento do mês e do mês passado por comprador. Nunca sobrescreve o que o gestor lançou."""
+    cur.execute("SELECT max(dtsaida) FROM faturamento_vendas")
+    fim = cur.fetchone()[0] or hoje
+    cur.execute("""SELECT codcomprador, sum(vlvenda) FROM faturamento_vendas
+                    WHERE codoper = 'S' AND dtsaida > %s GROUP BY codcomprador""", (fim - timedelta(days=30),))
+    venda = dict(cur.fetchall())
+    n = 0
+    for i, (cod, nome) in enumerate(_compradores(cur)):
+        base = float(venda.get(cod) or 0) * FATOR_META.get(i, 0.65)
+        for mes in _meses(hoje):
+            cur.execute("SELECT 1 FROM estoque_orcamento WHERE mes=%s AND comprador=%s", (mes, nome))
+            if cur.fetchone() and so_faltantes:
+                continue
+            cur.execute("""INSERT INTO estoque_orcamento (mes, comprador, meta_valor) VALUES (%s,%s,%s)
+                           ON CONFLICT (mes, comprador) DO UPDATE SET meta_valor=EXCLUDED.meta_valor""",
+                        (mes, nome, round(base / 5000) * 5000))
+            n += 1
+    return n
+
+
+def _alcadas(cur):
+    cur.execute("""INSERT INTO neg_config (chave, valor) VALUES ('alcada_padrao', %s)
+                   ON CONFLICT (chave) DO NOTHING""", (json.dumps(ALCADA_PADRAO),))
+    for i, (cod, _n) in enumerate(_compradores(cur)):
+        if i in ALCADA_POR_SETOR:
+            cur.execute("""INSERT INTO neg_comprador (codcomprador, alcada) VALUES (%s,%s)
+                           ON CONFLICT (codcomprador) DO NOTHING""", (cod, ALCADA_POR_SETOR[i]))
+
+
+# (setor, status, dias atrás da criação, motivo da perda, nº de itens, caixas por item, tipo)
+_ROTEIRO = [
+    (0, "fechada", 34, None, 2, 40, "regular"), (1, "fechada", 30, None, 3, 30, "encarte"),
+    (3, "fechada", 26, None, 2, 25, "oportunidade"), (2, "fechada", 22, None, 2, 20, "regular"),
+    (0, "fechada", 18, None, 1, 60, "campanha"), (1, "fechada", 12, None, 2, 35, "regular"),
+    (3, "fechada", 8, None, 3, 15, "encarte"), (0, "fechada", 4, None, 2, 30, "oportunidade"),
+    (2, "perdida", 28, "preco", 2, 20, "cotacao"), (0, "perdida", 20, "prazo", 1, 50, "regular"),
+    (3, "perdida", 15, "volume", 2, 40, "oportunidade"), (1, "perdida", 9, "preco", 1, 30, "encarte"),
+    (0, "perdida", 6, "pagamento", 2, 20, "regular"),
+    (0, "conversa", 3, None, 2, 25, "regular"), (1, "conversa", 2, None, 2, 20, "oportunidade"),
+    (3, "conversa", 6, None, 1, 30, "regular"),          # prazo de resposta vencido
+    (2, "conversa", 1, None, 2, 15, "cotacao"), (0, "conversa", 1, None, 1, 20, "encarte"),
+    (1, "fornecedor", 5, None, 2, 30, "regular"),         # prazo de resposta vencido
+    (3, "fornecedor", 2, None, 2, 20, "oportunidade"), (0, "fornecedor", 2, None, 1, 25, "regular"),
+    (0, "gestor", 2, None, 3, 120, "encarte"), (2, "gestor", 1, None, 2, 90, "campanha"),
+    (3, "gestor", 1, None, 2, 140, "oportunidade"),
+    (1, "liberada", 6, None, 2, 70, "encarte"),           # liberada há dias e não fechada
+    (0, "liberada", 1, None, 2, 90, "campanha"),
+]
+_CONTRA = ["ponta de gôndola em 2 lojas", "pagamento em 28 dias", "levar também o lançamento",
+           "volume mínimo de 1 carreta", "exclusividade no encarte"]
+_VERBA = ["encarte do mês", "rebaixa de preço", "aniversário da loja", "ponta de gôndola"]
+_COMENT_GESTOR = ["Tenta mais 3% que eu libero.", "Ok, mas segura a entrega para a semana que vem.",
+                  "Pode fechar, está dentro do que combinamos."]
+
+
+def _produtos_do_comprador(cur, cod):
+    """Produtos dos fornecedores do comprador, com custo e preço de venda dos últimos 90 dias."""
+    cur.execute("""
+        WITH pv AS (SELECT codprod, sum(vlvenda) / NULLIF(sum(qt), 0) AS preco FROM faturamento_vendas
+                     WHERE codoper = 'S' AND dtsaida > (SELECT max(dtsaida) - 90 FROM faturamento_vendas)
+                     GROUP BY codprod),
+             cu AS (SELECT codprod, max(custofin) AS custo FROM pcest GROUP BY codprod)
+        SELECT p.codfornec, f.fornecedor, p.codprod, p.descricao, COALESCE(p.qtunitcx, 1), cu.custo, pv.preco
+          FROM pcprodut p JOIN pcfornec f ON f.codfornec = p.codfornec
+          JOIN cu ON cu.codprod = p.codprod LEFT JOIN pv ON pv.codprod = p.codprod
+         WHERE f.codcomprador = %s AND cu.custo > 0 AND pv.preco > 0
+         ORDER BY p.codfornec, p.codprod""", (cod,))
+    out = {}
+    for cf, fn, cp, desc, cx, custo, preco in cur.fetchall():
+        out.setdefault(cf, {"fornecedor": fn.strip(), "itens": []})["itens"].append(
+            {"codprod": cp, "descricao": desc, "qtunitcx": float(cx), "custo": float(custo), "preco": float(preco)})
+    return out
+
+
+def _negociacoes(cur, hoje, refazer=False):
+    """Negociações de exemplo com história (fechadas, perdidas, esperando gestor, sem resposta...).
+    Só semeia base vazia (ou com --refazer). As contas passam pela MESMA `negociacao.core`."""
+    import random
+    from negociacao import core
+    cur.execute("SELECT count(*) FROM neg_negociacao")
+    if cur.fetchone()[0] and not refazer:
+        return 0
+    cur.execute("DELETE FROM neg_evento; DELETE FROM neg_item; DELETE FROM neg_negociacao;")
+    rng = random.Random(7)
+    comps = _compradores(cur)
+    cur.execute("SELECT id, nome FROM multpel_users WHERE gestor_compras AND email = %s", (f"gestor@{DOMINIO}",))
+    g = cur.fetchone()
+    gestor = {"id": g[0] if g else None, "nome": g[1] if g else "Gestor de Compras"}
+    cur.execute("SELECT codcomprador, id, nome FROM multpel_users WHERE codcomprador IS NOT NULL")
+    login = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+    alc = {c[0]: ALCADA_POR_SETOR.get(i, ALCADA_PADRAO) for i, c in enumerate(comps)}
+    produtos = {c[0]: _produtos_do_comprador(cur, c[0]) for c in comps}
+    repetido = None          # um produto em DUAS negociações abertas (o alerta de canibalização)
+    n = 0
+    for setor, status, dias, motivo, n_itens, cx_base, tipo in _ROTEIRO:
+        cod, nome = comps[setor]
+        forns = [f for f in produtos[cod].values() if len(f["itens"]) >= n_itens]
+        forn_cod = rng.choice([k for k, f in produtos[cod].items() if f in forns])
+        forn = produtos[cod][forn_cod]
+        escolhidos = rng.sample(forn["itens"], n_itens)
+        if status == "conversa" and setor == 0 and dias == 3:
+            repetido = (forn_cod, escolhidos[0])
+        if status == "fornecedor" and setor == 0 and repetido:
+            forn_cod, forn = repetido[0], produtos[cod][repetido[0]]
+            escolhidos = [repetido[1]] + [x for x in rng.sample(forn["itens"], min(2, len(forn["itens"]))) if x is not repetido[1]][:n_itens - 1]
+        itens = []
+        for it in escolhidos:
+            caixas = max(1, int(cx_base * rng.uniform(0.6, 1.4)))
+            desconto = rng.uniform(-0.02, 0.09) if status != "perdida" else rng.uniform(-0.04, 0.02)
+            itens.append({"codprod": it["codprod"], "descricao": it["descricao"], "qt_un": caixas * it["qtunitcx"],
+                          "custo_un": round(it["custo"] * (1 - desconto), 4), "custo_ref": it["custo"],
+                          "preco_venda": round(it["preco"], 4), "qtunitcx": it["qtunitcx"], "perc_ipi": 0, "perc_st": 0})
+        val = core.valores(itens)
+        # coerência com a regra: quem espera (ou passou pel)o gestor passou da alçada; o resto cabe nela
+        if status in ("gestor", "liberada") and val["nf"] <= alc[cod] * 1.05:
+            f = (alc[cod] * rng.uniform(1.15, 1.6)) / max(val["nf"], 1)
+            for it in itens:
+                it["qt_un"] = max(it["qtunitcx"], round(it["qt_un"] * f / it["qtunitcx"]) * it["qtunitcx"])
+            val = core.valores(itens)
+        if status in ("conversa", "fornecedor") and val["nf"] > alc[cod]:
+            f = (alc[cod] * 0.85) / val["nf"]
+            for it in itens:
+                it["qt_un"] = max(it["qtunitcx"], round(it["qt_un"] * f / it["qtunitcx"]) * it["qtunitcx"])
+            val = core.valores(itens)
+        criado = datetime.combine(hoje - timedelta(days=dias), datetime.min.time()).replace(hour=9 + rng.randint(0, 8), minute=rng.randint(0, 59))
+        lead = rng.randint(5, 12)
+        prazo = (hoje - timedelta(days=1)) if (status in ("conversa", "fornecedor") and dias >= 5) else (criado.date() + timedelta(days=max(2, dias + 1)))
+        verba = round(val["merc"] * rng.uniform(0.02, 0.05), -2) if tipo in ("encarte", "campanha") else None
+        fechado = criado + timedelta(days=rng.randint(1, max(1, min(5, dias - 1))), hours=2) if status == "fechada" else None
+        atualizado = fechado or (criado + timedelta(days=min(dias, rng.randint(0, 2)), hours=3))
+        if status == "liberada" and dias >= 5:
+            atualizado = criado + timedelta(hours=5)
+        uid, unome = login.get(cod, (None, nome.title()))
+        cur.execute("""INSERT INTO neg_negociacao (unidade, codfornec, fornecedor, codcomprador, comprador, tipo, status,
+                         motivo_perda, entrega_prevista, prazo_resposta, contrapartida, verba_valor, verba_motivo,
+                         verba_vencimento, valor_merc, valor_nf, economia, economia_pct, margem, valor_liberado,
+                         criado_por, criado_em, atualizado_em, fechado_em)
+                       VALUES ('todas',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (forn_cod, forn["fornecedor"], cod, nome, tipo, status, motivo,
+                     criado.date() + timedelta(days=lead), prazo,
+                     rng.choice(_CONTRA) if rng.random() < 0.5 else None,
+                     verba, rng.choice(_VERBA) if verba else None,
+                     (criado.date() + timedelta(days=45)) if verba else None,
+                     val["merc"], val["nf"], val["economia"], val["economia_pct"], val["margem"],
+                     val["nf"] if status in ("liberada", "fechada") and val["nf"] > alc[cod] else None,
+                     uid, criado, atualizado, fechado))
+        nid = cur.fetchone()[0]
+        for it in itens:
+            cur.execute("""INSERT INTO neg_item (negociacao_id, codprod, descricao, qt_un, custo_un, custo_ref,
+                             preco_venda, qtunitcx, perc_ipi, perc_st) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,0,0)""",
+                        (nid, it["codprod"], it["descricao"], it["qt_un"], it["custo_un"], it["custo_ref"],
+                         it["preco_venda"], it["qtunitcx"]))
+        ev = [(criado, uid, unome, "registro", None, "conversa", "Negociação registrada.")]
+        if status in ("gestor", "liberada") or (status == "fechada" and val["nf"] > alc[cod]):
+            ev.append((criado + timedelta(minutes=2), uid, unome, "pedir_aval", "conversa", "gestor",
+                       "Vai para o gestor: passa da alçada do comprador."))
+        if status in ("liberada", "fechada") and val["nf"] > alc[cod]:
+            ev.append((criado + timedelta(hours=4), gestor["id"], gestor["nome"], "liberar", "gestor", "liberada",
+                       "Liberada pelo gestor. " + rng.choice(_COMENT_GESTOR)))
+        if status == "fornecedor":
+            ev.append((criado + timedelta(hours=1), uid, unome, "aguardar_fornecedor", "conversa", "fornecedor",
+                       "Esperando resposta do fornecedor."))
+        if status == "fechada":
+            ev.append((fechado, uid, unome, "fechar", ev[-1][5], "fechada", "Negócio fechado."))
+        if status == "perdida":
+            ev.append((atualizado, uid, unome, "nao_fechou", "conversa", "perdida",
+                       f"Não fechou: {core.MOTIVOS_PERDA[motivo].lower()}."))
+        for q, u, un, tipo_ev, de, para, texto in ev:
+            cur.execute("""INSERT INTO neg_evento (negociacao_id, quando, usuario_id, usuario_nome, tipo, de_status,
+                             para_status, texto) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (nid, q, u, un, tipo_ev, de, para, texto))
+        n += 1
+    cur.execute("""INSERT INTO neg_config (chave, valor) VALUES ('demo_ancora', %s)
+                   ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor""", (json.dumps(hoje.isoformat()),))
+    return n
+
+
+def _avancar(cur, hoje):
+    """A demo anda sozinha (job diário): as negociações de exemplo envelhecem junto, senão em um
+    mês o painel "deste mês" abriria vazio. Desloca TODAS as datas pela diferença desde a última
+    âncora, e garante o orçamento do mês novo."""
+    cur.execute("SELECT valor FROM neg_config WHERE chave = 'demo_ancora'")
+    r = cur.fetchone()
+    if not r or not r[0]:
+        return 0
+    dias = (hoje - date.fromisoformat(r[0])).days
+    if dias > 0:
+        cur.execute("""UPDATE neg_negociacao SET criado_em = criado_em + %(d)s * interval '1 day',
+                         atualizado_em = atualizado_em + %(d)s * interval '1 day',
+                         fechado_em = fechado_em + %(d)s * interval '1 day',
+                         entrega_prevista = entrega_prevista + %(d)s, prazo_resposta = prazo_resposta + %(d)s,
+                         verba_vencimento = verba_vencimento + %(d)s""", {"d": dias})
+        cur.execute("UPDATE neg_evento SET quando = quando + %s * interval '1 day'", (dias,))
+        cur.execute("UPDATE neg_config SET valor = %s WHERE chave = 'demo_ancora'", (json.dumps(hoje.isoformat()),))
+    _metas(cur, hoje)
+    return dias
+
+
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--avancar", action="store_true", help="só desloca as datas e garante o orçamento do mês")
+    ap.add_argument("--refazer", action="store_true", help="refaz as negociações de exemplo")
+    a = ap.parse_args()
     alvo = os.getenv("DB_NAME")
     erro = guardas(alvo)
     if erro:
         sys.exit(erro)
+    hoje = date.today()
+    if a.avancar:
+        with _auth_conn() as c, c.cursor() as cur:
+            cur.execute(NEG_DDL)
+            print(f"  negociações deslocadas {_avancar(cur, hoje)} dia(s)")
+            c.commit()
+        return
     senha = os.getenv("DEMO_USUARIOS_SENHA")
     if not senha:
         sys.exit("ABORTADO: defina DEMO_USUARIOS_SENHA (vem do env da stack).")
@@ -79,6 +312,9 @@ def main():
                 continue
             _upsert(cur, f"{login}@{DOMINIO}", nome.title(), senha, codcomprador=cod)
             print(f"  {login}@{DOMINIO} -> {nome} (comprador {cod}, {depto.lower()})")
+        print(f"  orçamento por comprador: {_metas(cur, hoje)} lançamento(s)")
+        _alcadas(cur)
+        print(f"  negociações de exemplo: {_negociacoes(cur, hoje, refazer=a.refazer)}")
         c.commit()
 
 

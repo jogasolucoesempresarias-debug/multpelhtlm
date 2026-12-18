@@ -11874,6 +11874,13 @@ def _avancar_demo():
                             capture_output=True, text=True, timeout=300, env={**os.environ, 'DEMO_SEED': '1'},
                             cwd=os.path.dirname(os.path.abspath(__file__)))
         print(f"[DEMO] metas do mes rc={r2.returncode}\n{(r2.stdout or '')[-600:]}")
+        # Demo de supermercado (módulo Negociação): as negociações de exemplo envelhecem junto com a
+        # base e o orçamento do mês novo é garantido — senão o painel "deste mês" abriria vazio.
+        if 'negociacao' in MODULOS:
+            r3 = subprocess.run([_sys.executable, '-X', 'utf8', '_seed_demo/seed_mercado_demo.py', '--avancar'],
+                                capture_output=True, text=True, timeout=300, env={**os.environ, 'DEMO_SEED': '1'},
+                                cwd=os.path.dirname(os.path.abspath(__file__)))
+            print(f"[DEMO] negociacoes rc={r3.returncode}\n{(r3.stdout or '')[-600:]}")
     except Exception as e:
         print(f"[DEMO] avancar_demo falhou: {e}")
 

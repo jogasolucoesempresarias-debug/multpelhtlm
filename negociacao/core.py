@@ -232,3 +232,129 @@ def conflitos(neg_id, itens, deptos_por_prod, abertas):
         elif meus_deptos & {deptos_por_prod.get(c) for c in deles}:
             categoria.append(resumo)
     return {"produto": produto, "categoria": categoria}
+
+
+# ═════════════════════════ painel do gestor (fase 2) ═════════════════════════
+from datetime import date, timedelta  # noqa: E402
+
+DIAS_LIBERADA_PARADA = 3
+
+
+def _dia(v):
+    """'2026-12-18T10:41:00-03:00' / date / None → date ou None (só o dia importa no painel)."""
+    if not v:
+        return None
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def precisa_de_voce(abertas, motivos_por_id, orcamento_por_cod, hoje):
+    """O que espera uma decisão, em ordem de DINHEIRO (o maior primeiro).
+
+    `abertas`: negociações em aberto [{id, status, valor_nf, comprador, codcomprador, fornecedor,
+    prazo_resposta, atualizado_em, itens:[codprod], descricoes:[...]}]; `motivos_por_id`: os
+    motivos de aval das que esperam o gestor; `orcamento_por_cod`: {codcomprador: orçamento com
+    `livre` já descontando TODAS as abertas dele}."""
+    out = []
+    for n in abertas:
+        v = _f(n.get("valor_nf"))
+        if n["status"] == "gestor":
+            mot = motivos_por_id.get(n["id"]) or []
+            out.append({"tipo": "aval", "id": n["id"], "valor": v,
+                        "titulo": f"{n['fornecedor']} espera o seu aval",
+                        "texto": f"{n.get('comprador') or '—'}" + (f" · {'; '.join(m['texto'] for m in mot)}" if mot else " · pedido do comprador")})
+        prazo = _dia(n.get("prazo_resposta"))
+        if n["status"] in ("conversa", "fornecedor") and prazo and prazo < hoje:
+            out.append({"tipo": "sem_resposta", "id": n["id"], "valor": v,
+                        "titulo": f"{n['fornecedor']} não respondeu",
+                        "texto": f"{n.get('comprador') or '—'} · o prazo venceu em {prazo.strftime('%d/%m')}"})
+        atual = _dia(n.get("atualizado_em"))
+        if n["status"] == "liberada" and atual and (hoje - atual).days >= DIAS_LIBERADA_PARADA:
+            out.append({"tipo": "liberada_parada", "id": n["id"], "valor": v,
+                        "titulo": f"Liberada há {(hoje - atual).days} dias e não fechada",
+                        "texto": f"{n['fornecedor']} · {n.get('comprador') or '—'}"})
+    # mesmo produto em mais de uma negociação aberta (canibalização)
+    por_prod = {}
+    for n in abertas:
+        for cod, desc in zip(n.get("itens") or [], n.get("descricoes") or [None] * len(n.get("itens") or [])):
+            por_prod.setdefault(cod, {"desc": desc, "negs": {}})["negs"][n["id"]] = n
+    for cod, g in por_prod.items():
+        if len(g["negs"]) > 1:
+            negs = list(g["negs"].values())
+            out.append({"tipo": "produto", "ids": sorted(g["negs"]), "id": negs[0]["id"],
+                        "valor": sum(_f(x.get("valor_nf")) for x in negs),
+                        "titulo": f"Mesmo produto em {len(negs)} negociações",
+                        "texto": f"{g['desc'] or cod} · " + ", ".join(f"nº {x['id']} {x['fornecedor']} ({x.get('comprador') or '—'})" for x in negs)})
+    for cod, o in (orcamento_por_cod or {}).items():
+        if o and o.get("livre") is not None and o["livre"] < -_FOLGA:
+            out.append({"tipo": "orcamento", "codcomprador": cod, "valor": -o["livre"],
+                        "titulo": f"{o.get('comprador') or cod} passa do orçamento se fechar tudo",
+                        "texto": "contando o que já comprou e o que está negociando"})
+    out.sort(key=lambda x: -x["valor"])
+    return out
+
+
+def periodo(token, hoje):
+    """(início, fim, rótulo) do período do resultado: `mes` (este mês até hoje), `7d`, `mes_ant`."""
+    if token == "7d":
+        return hoje - timedelta(days=6), hoje, "últimos 7 dias"
+    if token == "mes_ant":
+        fim = hoje.replace(day=1) - timedelta(days=1)
+        return fim.replace(day=1), fim, "mês passado"
+    return hoje.replace(day=1), hoje, "este mês"
+
+
+def resultado(negs, ini, fim):
+    """O que o time negociou no período.
+
+    - registradas: criadas no período; fechadas: FECHADAS no período (pela data de fechamento);
+      não fecharam: encerradas sem negócio no período (pela última atualização);
+    - economia e verba só das FECHADAS (negociação perdida não economizou nada);
+    - taxa de fechamento = fechadas ÷ (fechadas + não fecharam) — as que seguem abertas não contam."""
+    dentro = lambda d: d is not None and ini <= d <= fim          # noqa: E731
+    reg = [n for n in negs if dentro(_dia(n.get("criado_em")))]
+    fec = [n for n in negs if n.get("status") == "fechada" and dentro(_dia(n.get("fechado_em")))]
+    per = [n for n in negs if n.get("status") == "perdida" and dentro(_dia(n.get("atualizado_em")))]
+    soma = lambda arr, k: round(sum(_f(x.get(k)) for x in arr), 2)  # noqa: E731
+    motivos = {}
+    for n in per:
+        m = motivos.setdefault(n.get("motivo_perda") or "sem_motivo", {"n": 0, "valor": 0.0})
+        m["n"] += 1
+        m["valor"] += _f(n.get("valor_nf"))
+    comps = {}
+    for grupo, arr in (("registradas", reg), ("fechadas", fec), ("perdidas", per)):
+        for n in arr:
+            c = comps.setdefault(n.get("comprador") or "—", {"comprador": n.get("comprador") or "—", "registradas": 0,
+                                                             "fechadas": 0, "valor_fechado": 0.0, "economia": 0.0,
+                                                             "perdidas": 0, "_dias": []})
+            c[grupo] += 1
+            if grupo == "fechadas":
+                c["valor_fechado"] += _f(n.get("valor_nf"))
+                c["economia"] += _f(n.get("economia"))
+                a, b = _dia(n.get("criado_em")), _dia(n.get("fechado_em"))
+                if a and b:
+                    c["_dias"].append((b - a).days)
+    por_comprador = []
+    for c in comps.values():
+        d = sorted(c.pop("_dias"))
+        c["dias_ate_fechar"] = d[len(d) // 2] if d else None
+        c["valor_fechado"] = round(c["valor_fechado"], 2)
+        c["economia"] = round(c["economia"], 2)
+        por_comprador.append(c)
+    por_comprador.sort(key=lambda c: -c["valor_fechado"])
+    enc = len(fec) + len(per)
+    return {
+        "registradas": {"n": len(reg), "valor": soma(reg, "valor_nf")},
+        "fechadas": {"n": len(fec), "valor": soma(fec, "valor_nf"), "economia": soma(fec, "economia"),
+                     "verba": soma(fec, "verba_valor")},
+        "perdidas": {"n": len(per), "valor": soma(per, "valor_nf"),
+                     "por_motivo": sorted(({"motivo": k, "rotulo": MOTIVOS_PERDA.get(k, "Sem motivo"), "n": v["n"],
+                                            "valor": round(v["valor"], 2)} for k, v in motivos.items()),
+                                          key=lambda x: -x["valor"])},
+        "taxa_fechamento": round(100.0 * len(fec) / enc, 1) if enc else None,
+        "por_comprador": por_comprador,
+    }

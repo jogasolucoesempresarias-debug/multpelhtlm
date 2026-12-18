@@ -84,9 +84,11 @@ def _orcamento_por_comprador():
     mes, hoje, filiais = ER._mes_atual(), ER._hoje(), ER._filiais_estoque()
     pdata = ER._pedidos_data(filiais, hoje)
     venda_comp = ER._venda_comprador_30d(filiais, ER._filiais_venda(), hoje)
+    metas, _metas_ant = ER.metas_do_modelo(mes)      # modelo "por comprador": a meta do gestor
     res = EC.orcamento_winthor(pdata["cab"], venda_comp, ER._compradores_map(),
                                ER._cadastro_fornecedores(), mes, "TODOS", pct=0.65, hoje=hoje,
-                               meta_override=None, cnpj_empresa=ER.MULTPEL_EMPRESA["cnpj"])
+                               meta_override=None, cnpj_empresa=ER.MULTPEL_EMPRESA["cnpj"],
+                               metas_comprador=metas)
     out = {}
     for g in res.get("por_comprador") or []:
         out[g["comprador"]] = {"meta": float(g.get("meta") or 0), "comprado": float(g.get("comprado") or 0),
@@ -128,10 +130,14 @@ def _alcada(codcomprador):
     return core.alcada_efetiva(store.alcadas().get(codcomprador), store.config("alcada_padrao"))
 
 
-def _avaliar(codcomprador, valor_nf, excluir=None):
-    """(motivos para o gestor, orçamento, alçada) de uma negociação com este valor."""
-    orc = _orcamento(codcomprador, excluir=excluir)
-    alc, sem_limite = _alcada(codcomprador)
+def _avaliar(codcomprador, valor_nf, excluir=None, abertas=None, geral=None, alcadas=None, padrao=None):
+    """(motivos para o gestor, orçamento, alçada) de uma negociação com este valor.
+    `abertas`/`geral`/`alcadas` evitam refazer as consultas quando o painel avalia várias."""
+    orc = _orcamento(codcomprador, excluir=excluir, abertas=abertas, geral=geral)
+    if alcadas is None:
+        alc, sem_limite = _alcada(codcomprador)
+    else:
+        alc, sem_limite = core.alcada_efetiva(alcadas.get(codcomprador), padrao)
     livre_depois = None if not orc or orc.get("livre") is None else orc["livre"] - valor_nf
     motivos = core.motivos_aval(valor_nf, alc, sem_limite, livre_depois)
     return motivos, orc, {"alcada": alc, "sem_limite": sem_limite, "livre_depois": livre_depois}
@@ -148,6 +154,7 @@ def api_contexto():
         "comprador_nome": _nome_comprador(q["codcomprador"]),
         "alcada": alc, "sem_limite": sem_limite,
         "alcada_padrao": store.config("alcada_padrao"),
+        "modelo_orcamento": ER.modelo_orcamento(),
         "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
         "motivos_perda": core.MOTIVOS_PERDA,
     })
@@ -448,3 +455,107 @@ def api_config():
         v = core._f(body.get("alcada_padrao"))
         store.config_set("alcada_padrao", round(v, 2) if v > 0 else None, q["id"])
     return jsonify({"ok": True})
+
+
+# ───────────────────────── painel (fase 2) ─────────────────────────
+def _soma_orc(orcs):
+    """Total da equipe. Comprador SEM orçamento definido fica de fora da soma de meta e livre
+    (somar o comprado dele contra uma meta zero faria o livre da equipe mentir para baixo), e a
+    tela diz quantos ficaram fora."""
+    com = [o for o in orcs if o and o.get("livre") is not None]
+    t = {k: round(sum(float(o.get(k) or 0) for o in com), 2)
+         for k in ("meta", "comprado", "pendentes", "em_negociacao", "livre")}
+    t["sem_orcamento"] = sum(1 for o in orcs if not o or o.get("livre") is None)
+    return t
+
+
+@bp.route("/api/painel")
+def api_painel():
+    """O painel inteiro numa chamada: orçamento (total e por comprador), o que precisa de decisão
+    e o resultado do período. Comprador vê só o dele; gestor e leitura veem a equipe."""
+    q = _quem()
+    hoje = date.today()
+    abertas = store.abertas()
+    try:
+        geral = _orcamento_por_comprador()
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] orçamento indisponível ({e}).")
+        geral = None
+    alcadas, padrao = store.alcadas(), store.config("alcada_padrao")
+    if q["papel"] == "comprador":
+        lista_comp = [{"codcomprador": q["codcomprador"], "comprador": _nome_comprador(q["codcomprador"])}]
+    else:
+        lista_comp = ER.compradores_reais()
+    cods = {c["codcomprador"] for c in lista_comp}
+    ab = [a for a in abertas if a.get("codcomprador") in cods]
+    orc_por_cod = {c["codcomprador"]: (_orcamento(c["codcomprador"], abertas=abertas, geral=geral)
+                                       if geral is not None else None) for c in lista_comp}
+    motivos = {}
+    for a in ab:
+        if a["status"] == "gestor":
+            motivos[a["id"]] = _avaliar(a["codcomprador"], float(a.get("valor_nf") or 0), excluir=a["id"],
+                                        abertas=abertas, geral=geral, alcadas=alcadas, padrao=padrao)[0]
+    precisa = core.precisa_de_voce(ab, motivos, orc_por_cod, hoje)
+    ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
+    negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
+                        desde=min(ini, hoje - timedelta(days=60)))
+    compradores = []
+    for c in lista_comp:
+        cod = c["codcomprador"]
+        alc, sem_limite = core.alcada_efetiva(alcadas.get(cod), padrao)
+        compradores.append({**c, "orcamento": orc_por_cod.get(cod),
+                            "alcada": (alcadas.get(cod) or {}).get("alcada"), "sem_limite": sem_limite,
+                            "alcada_efetiva": alc,
+                            "n_abertas": sum(1 for a in ab if a.get("codcomprador") == cod),
+                            "n_gestor": sum(1 for a in ab if a.get("codcomprador") == cod and a["status"] == "gestor")})
+    return jsonify({
+        "ok": True, "papel": q["papel"], "modelo_orcamento": ER.modelo_orcamento(), "mes": ER._mes_atual(),
+        "orcamento_disponivel": geral is not None,
+        "total": _soma_orc(list(orc_por_cod.values())),
+        "compradores": compradores, "alcada_padrao": padrao,
+        "precisa": precisa,
+        "periodo": {"ini": ini.isoformat(), "fim": fim.isoformat(), "rotulo": rotulo},
+        "resultado": core.resultado(negs, ini, fim),
+    })
+
+
+def _so_gestor_modelo_comprador(q):
+    if q["papel"] != "gestor":
+        return _erro("Só o gestor de compras define o orçamento.", 403)
+    if ER.modelo_orcamento() != "comprador":
+        return _erro("Nesta empresa o orçamento é automático (65% da venda de 30 dias).", 400)
+    return None
+
+
+@bp.route("/api/compradores/<int:codcomprador>/meta", methods=["PUT"])
+def api_meta_comprador(codcomprador):
+    """Orçamento do comprador no mês (modelo "por comprador"). Grava na MESMA tabela da aba
+    Orçamento (`estoque_orcamento`), que é de onde as duas telas leem."""
+    q = _quem()
+    erro = _so_gestor_modelo_comprador(q)
+    if erro:
+        return erro
+    nome = _nome_comprador(codcomprador)
+    valor = max(0.0, round(core._f((request.get_json(silent=True) or {}).get("meta")), 2))
+    ES.orcamento_set(ER._mes_atual(), nome, valor)
+    store.log(q["id"], "negociacao:meta", {"codcomprador": codcomprador, "comprador": nome,
+                                          "mes": ER._mes_atual(), "meta": valor})
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/metas/copiar", methods=["POST"])
+def api_copiar_metas():
+    """Copia o orçamento do mês passado para quem ainda não tem o deste mês (nunca sobrescreve)."""
+    q = _quem()
+    erro = _so_gestor_modelo_comprador(q)
+    if erro:
+        return erro
+    mes = ER._mes_atual()
+    atuais, anteriores = ES.metas_do_mes(mes), ES.metas_do_mes(EC.mes_anterior(mes))
+    copiadas = 0
+    for nome, valor in anteriores.items():
+        if nome not in atuais and valor > 0:
+            ES.orcamento_set(mes, nome, valor)
+            copiadas += 1
+    store.log(q["id"], "negociacao:metas_copiadas", {"mes": mes, "copiadas": copiadas})
+    return jsonify({"ok": True, "copiadas": copiadas})

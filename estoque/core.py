@@ -2200,8 +2200,13 @@ def validar_pedidos(cab, itens, limite_linhas=100000):
 
 def orcamento_winthor(cab, venda_comp, comp_map, forn_map, mes, comprador="TODOS",
                       pct=0.65, hoje=None, meta_override=None, lead_padrao=10,
-                      cnpj_empresa=None, venda_comp_ant=None, arrastar=False):
+                      cnpj_empresa=None, venda_comp_ant=None, arrastar=False,
+                      metas_comprador=None, metas_comprador_ant=None):
     """Orçamento de compras a partir do pedido de compra REAL (PCPEDIDO).
+
+    **Modelo "por comprador"** (`metas_comprador`={nome: meta do mês}, supermercado): a meta de cada
+    comprador é a que o gestor definiu, não `pct × venda`. `None` (o default, a Multpel) = a régua
+    automática de sempre, idêntica. O comprado/aberto não muda nos dois modelos.
     cab: linhas do cabeçalho; venda_comp: {nome_comprador: venda_liq_30d} (p/ a meta);
     comp_map: {matricula:nome}; forn_map: {codfornec: row}; mes: 'YYYY-MM'.
     meta = pct × venda_liq (override manual opcional); realizado = Σ VLTOTAL dos pedidos do mês;
@@ -2314,6 +2319,9 @@ def orcamento_winthor(cab, venda_comp, comp_map, forn_map, mes, comprador="TODOS
         })
     if meta_override is not None and _n(meta_override) > 0:
         meta_base = _n(meta_override)
+    elif metas_comprador is not None:
+        meta_base = (sum(_n(v) for v in metas_comprador.values()) if todos
+                     else _n(metas_comprador.get(comprador)))
     elif todos:
         meta_base = sum(_n(v) for v in venda_comp.values()) * pct
     else:
@@ -2321,6 +2329,9 @@ def orcamento_winthor(cab, venda_comp, comp_map, forn_map, mes, comprador="TODOS
 
     # ── mês anterior: apurado SEMPRE, descontado só se `arrastar` ──
     def _meta_ant(vc):
+        if metas_comprador_ant is not None:
+            return (sum(_n(v) for v in metas_comprador_ant.values()) if todos
+                    else _n(metas_comprador_ant.get(comprador)))
         if vc is None:
             return None
         return (sum(_n(v) for v in vc.values()) if todos else _n(vc.get(comprador))) * pct
@@ -2345,17 +2356,22 @@ def orcamento_winthor(cab, venda_comp, comp_map, forn_map, mes, comprador="TODOS
         a = agg_c.setdefault(nome_c, {"comprador": nome_c, "meta": 0.0, "comprado": 0.0, "aberto": 0.0})
         a["comprado"] += _n(p["valor"])
         a["aberto"] += _n(p["valor_aberto"])
-    for nome_c, v in ((venda_comp or {}).items() if todos else []):
+    metas_c = (metas_comprador if metas_comprador is not None
+               else {n: _n(v) * pct for n, v in (venda_comp or {}).items()})
+    for nome_c, v in (metas_c.items() if todos else []):
         a = agg_c.setdefault(nome_c, {"comprador": nome_c, "meta": 0.0, "comprado": 0.0, "aberto": 0.0})
-        a["meta"] = _n(v) * pct
+        a["meta"] = _n(v)
     # o comprador que estourou o mês passado e não comprou nada neste ainda precisa aparecer,
     # senão o arraste sumiria justamente com quem ele afeta
     for nome_c in ((real_ant_c if todos else {})):
         agg_c.setdefault(nome_c, {"comprador": nome_c, "meta": 0.0, "comprado": 0.0, "aberto": 0.0})
     por_comprador = []
     for a in agg_c.values():
-        m_a = (_n((venda_comp_ant or {}).get(a["comprador"])) * pct
-               if venda_comp_ant is not None else None)
+        if metas_comprador_ant is not None:
+            m_a = _n(metas_comprador_ant.get(a["comprador"]))
+        else:
+            m_a = (_n((venda_comp_ant or {}).get(a["comprador"])) * pct
+                   if venda_comp_ant is not None else None)
         c_a = _n(real_ant_c.get(a["comprador"]))
         s_a = (m_a - c_a) if m_a is not None else None
         a["meta_base"] = _round(a["meta"])
@@ -2382,7 +2398,8 @@ def orcamento_winthor(cab, venda_comp, comp_map, forn_map, mes, comprador="TODOS
         "n_atrasados": sum(1 for p in abertos if p["status_prazo"] == "atrasado"),
         "n_chega7": sum(1 for p in abertos if p["status_prazo"] == "chega_7"),
         "valor_aberto": _round(sum(p["valor_aberto"] for p in abertos)),
-        "meta_auto": meta_override is None,
+        "meta_auto": meta_override is None and metas_comprador is None,
+        "modelo": "comprador" if metas_comprador is not None else "auto",
         # transferências entre filiais do mês, excluídas do orçamento (front avisa na tela)
         "transf_n": tr_n, "transf_valor": _round(tr_valor),
         # ── mês fechado: informado sempre; só entra na meta se `arrastar` (ver docstring) ──

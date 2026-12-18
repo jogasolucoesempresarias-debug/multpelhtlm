@@ -4471,6 +4471,21 @@ def api_export_pdf(view):
 
 
 # ───────────────────────── orçamento / pedidos (Postgres) ─────────────────────────
+def modelo_orcamento():
+    """`auto` (default — a régua dos 65% da venda de 30 dias) ou `comprador` (o gestor define a
+    meta de cada comprador no mês — supermercado). Por instância: `ORCAMENTO_MODELO`."""
+    return "comprador" if os.getenv("ORCAMENTO_MODELO", "").strip().lower() == "comprador" else "auto"
+
+
+def metas_do_modelo(mes):
+    """(metas do mês, metas do mês anterior) no modelo "por comprador"; (None, None) no automático.
+    ⚠️ Fonte ÚNICA para a aba Orçamento e para a Negociação: as duas têm de mostrar o mesmo
+    orçamento, senão nascem dois números para a mesma pergunta."""
+    if modelo_orcamento() != "comprador" or not store.ensure():
+        return None, None
+    return store.metas_do_mes(mes), store.metas_do_mes(core.mes_anterior(mes))
+
+
 @bp.route("/api/orcamento")
 def api_orcamento():
     """Orçamento de compras: meta = 65% da venda líq. 30d por comprador; realizado/aberto vêm
@@ -4496,11 +4511,14 @@ def api_orcamento():
         print(f"[orcamento] venda do mês anterior indisponível ({e}).")
     # arraste do estouro: OPT-IN (?arrastar=1). Default desligado — ver core.orcamento_winthor.
     arrastar = request.args.get("arrastar") in ("1", "true", "True")
-    # meta sempre automática (65% da venda líquida 30d por comprador) — sem override manual
+    # meta automática (65% da venda líquida 30d por comprador) — ou, no modelo "por comprador",
+    # a que o gestor definiu (ver `metas_do_modelo`)
+    metas, metas_ant = metas_do_modelo(mes)
     res = core.orcamento_winthor(cab, venda_comp, _compradores_map(), _cadastro_fornecedores(),
                                  mes, comprador, pct=pct, hoje=hoje, meta_override=None,
                                  cnpj_empresa=MULTPEL_EMPRESA["cnpj"],
-                                 venda_comp_ant=venda_comp_ant, arrastar=arrastar)
+                                 venda_comp_ant=venda_comp_ant, arrastar=arrastar,
+                                 metas_comprador=metas, metas_comprador_ant=metas_ant)
     # peso + cubagem por pedido: mesma fonte (PCPEDIDO/PCITEM) já carregada → NENHUMA query nova.
     # Só existe p/ pedido em ABERTO (logistica_pedidos ignora o recebido) — que é o que a tabela mostra.
     # `?busca=` recorta o bloco de PEDIDOS EM ABERTO ao produto procurado (pedido do diretor
@@ -4558,6 +4576,11 @@ def api_logistica():
 
 @bp.route("/api/orcamento/meta", methods=["POST"])
 def api_orcamento_meta():
+    # ⚠️ No modelo "por comprador" a meta É o orçamento de cada comprador e quem a define é o
+    # gestor (módulo Negociação, com checagem de papel). Esta rota antiga aceita qualquer usuário
+    # do Compras: deixá-la aberta ali seria o comprador aumentando o próprio orçamento.
+    if modelo_orcamento() == "comprador":
+        return jsonify({"ok": False, "error": "A meta de cada comprador é definida pelo gestor."}), 403
     d = request.get_json() or {}
     store.orcamento_set(d.get("mes") or date.today().strftime("%Y-%m"),
                         d.get("comprador") or "TODOS", d.get("meta_valor") or 0)

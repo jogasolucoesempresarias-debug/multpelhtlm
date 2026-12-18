@@ -360,6 +360,21 @@ def meta_get(mes, comprador="TODOS"):
         return None
 
 
+def metas_do_mes(mes):
+    """{comprador: meta} lançadas para o mês (modelo de orçamento "por comprador").
+    A linha 'TODOS' é a meta antiga da empresa inteira e fica de fora."""
+    try:
+        conn = get_db()
+        with conn, conn.cursor() as cur:
+            cur.execute("SELECT comprador, meta_valor FROM estoque_orcamento "
+                        "WHERE mes=%s AND comprador <> 'TODOS'", (mes,))
+            out = {r[0]: float(r[1] or 0) for r in cur.fetchall()}
+        conn.close()
+        return out
+    except Exception:
+        return {}
+
+
 def pedidos_pendentes(mes, comprador=None):
     """Pedidos manuais (gerados na nossa plataforma) ainda NÃO sincronizados com o Winthor.
     Ficam à parte do realizado p/ não duplicar quando voltarem da base oficial."""

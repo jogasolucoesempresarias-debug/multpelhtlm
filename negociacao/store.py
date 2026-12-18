@@ -261,7 +261,9 @@ def abertas():
     with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""
             SELECT n.id, n.codcomprador, n.comprador, n.codfornec, n.fornecedor, n.valor_nf, n.unidade,
-                   COALESCE((SELECT array_agg(codprod) FROM neg_item WHERE negociacao_id = n.id), '{}') AS itens
+                   n.status, n.prazo_resposta, n.atualizado_em, n.valor_liberado,
+                   COALESCE((SELECT array_agg(codprod ORDER BY id) FROM neg_item WHERE negociacao_id = n.id), '{}') AS itens,
+                   COALESCE((SELECT array_agg(descricao ORDER BY id) FROM neg_item WHERE negociacao_id = n.id), '{}') AS descricoes
               FROM neg_negociacao n
              WHERE n.excluido_em IS NULL AND n.status IN ('conversa','fornecedor','gestor','liberada')""")
         return [_iso(dict(r)) for r in cur.fetchall()]
@@ -285,6 +287,13 @@ def salvar_alcada(codcomprador, alcada, sem_limite, uid):
         cur.execute("INSERT INTO multpel_log (usuario_id, rota, parametros) VALUES (%s, %s, %s)",
                     (uid, "negociacao:alcada", json.dumps({"codcomprador": codcomprador,
                                                            "alcada": alcada, "sem_limite": bool(sem_limite)})))
+
+
+def log(uid, rota, parametros):
+    """Auditoria no `multpel_log`, o mesmo lugar do resto do app."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("INSERT INTO multpel_log (usuario_id, rota, parametros) VALUES (%s, %s, %s)",
+                    (uid, rota, json.dumps(parametros)))
 
 
 def config(chave, padrao=None):

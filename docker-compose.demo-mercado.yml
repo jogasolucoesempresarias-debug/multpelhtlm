@@ -36,6 +36,8 @@ services:
       TZ: "America/Sao_Paulo"
       SECRET_KEY: "${MERCADO_SECRET_KEY}"
       MODULOS: "compras,negociacao"
+      # supermercado: o gestor define o orçamento de cada comprador no mês (não é 65% da venda)
+      ORCAMENTO_MODELO: "comprador"
       DATA_SOURCE: "postgres"
       ANALYTICS_DB_NAME: "joga_demo"
       DB_HOST: "mercado-postgres"

@@ -820,6 +820,25 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     mesmo defeito do botão do chat do Compras (`.ia-fab`), que aparece mesmo com a IA desligada —
     na `main`, fora desta branch.
   - Gate: `tests/test_negociacao_fase1.py` (regras puras + fluxo pela API com o ERP simulado).
+- **Fase 2 (painel do gestor + orçamento por comprador):**
+  - **`ORCAMENTO_MODELO`** por instância: `auto` (default — 65% da venda líquida de 30 dias, a
+    Multpel, idêntica) ou `comprador` (supermercado — o gestor define a meta de cada comprador no
+    mês). `core.orcamento_winthor(metas_comprador=…)`; `routes.metas_do_modelo` é a fonte ÚNICA
+    para a aba Orçamento e para a Negociação (mesma tabela `estoque_orcamento`, mês × comprador).
+    ⚠️ No modelo `comprador` a rota antiga `/estoque/api/orcamento/meta` (aberta a qualquer usuário
+    do Compras, e sem tela que a chame) responde 403: senão o comprador aumentaria o próprio
+    orçamento. A meta é do gestor, por `/negociacao/api/compradores/<cod>/meta` (com auditoria).
+  - **`/negociacao/api/painel`** numa chamada: orçamento da equipe e por comprador (comprado +
+    pedidos da plataforma · em negociação · livre; comprador sem orçamento fica fora da soma e a
+    tela diz quantos), **"precisa de você"** em ordem de dinheiro (`core.precisa_de_voce`: avais,
+    fornecedor sem resposta, liberada parada há 3+ dias, mesmo produto em duas negociações,
+    comprador que estoura se fechar tudo) e o **resultado do período** (`core.resultado`: este
+    mês · 7 dias · mês passado; economia e verba só das FECHADAS; taxa = fechadas ÷ encerradas).
+    Comprador vê só o dele.
+  - **Demo:** `seed_mercado_demo.py` semeia orçamento por comprador, alçadas (padrão 20 mil, um
+    sênior e um novato) e 26 negociações com história; `--avancar` desloca as datas no job diário
+    da demo (`server._avancar_demo`, só com o módulo ligado) para o painel "deste mês" não esvaziar.
+  - Gate: `tests/test_negociacao_fase2.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

@@ -676,18 +676,149 @@
     }
   }
 
-  // ═════════════════════════ PAINEL (fase 1: o que espera decisão + alçadas) ═════════════════════════
+  // ═════════════════════════ PAINEL ═════════════════════════
+  const PERIODOS = [['mes', 'Este mês'], ['7d', 'Últimos 7 dias'], ['mes_ant', 'Mês passado']];
+  NEG.periodo = 'mes';
+
   async function renderPainel() {
     const el = $('#v-neg_painel');
-    el.innerHTML = LOADER;
+    if (!el.dataset.pronto) el.innerHTML = LOADER;
     try {
-      const c = await contexto();
-      await carregarLista();
-      if (c.papel === 'gestor') return pintarPainelGestor(c, el);
-      return pintarPainelComprador(c, el);
+      const [c, p] = await Promise.all([contexto(),
+        getJSON('/negociacao/api/painel?' + qs({ periodo: NEG.periodo, unidade: unidade() })), carregarLista()]);
+      el.dataset.pronto = '1';
+      pintarPainel(c, p, el);
     } catch (e) {
       el.innerHTML = `<div class="empty">Não foi possível abrir o painel (${esc(e.message)}).</div>`;
     }
+  }
+
+  /* Barra do orçamento: comprado (inclui os pedidos da plataforma ainda não sincronizados) ·
+     em negociação · livre. Passou do orçamento, o excesso aparece em vermelho no fim. */
+  function barraOrc(o, fina) {
+    if (!o || o.livre == null || !(o.meta > 0)) return `<div class="neg-barra ${fina ? 'fina' : ''} vazia" title="Sem orçamento definido"></div>`;
+    const comp = (o.comprado || 0) + (o.pendentes || 0), neg = o.em_negociacao || 0;
+    const base = Math.max(o.meta, comp + neg), dentro = Math.max(0, Math.min(neg, o.meta - comp));
+    const fora = comp + neg - Math.max(o.meta, comp);
+    const w = v => (100 * v / base).toFixed(2) + '%';
+    return `<div class="neg-barra ${fina ? 'fina' : ''}" role="img" aria-label="Comprado ${R0(comp)}, em negociação ${R0(neg)}, orçamento ${R0(o.meta)}">
+      <i class="b-comp" style="width:${w(Math.min(comp, base))}"></i><i class="b-neg" style="width:${w(dentro)}"></i>${fora > 0 ? `<i class="b-fora" style="width:${w(fora)}"></i>` : ''}</div>`;
+  }
+
+  function livreTxt(o) {
+    if (!o || o.livre == null) return '<span class="muted">sem orçamento</span>';
+    return o.livre < 0 ? `<span class="neg-ruim">estoura ${R0(-o.livre)}</span>` : `<b class="num">${R0(o.livre)}</b> <span class="muted">livres</span>`;
+  }
+
+  function pintarPainel(c, p, el) {
+    const gestor = p.papel === 'gestor', comprador = p.papel === 'comprador';
+    const t = p.total, r = p.resultado, eu = comprador ? (p.compradores[0] || {}) : null;
+    const orcTopo = comprador ? (eu.orcamento || null) : t;
+    const modelo = p.modelo_orcamento === 'comprador' ? 'orçamento definido pelo gestor' : '65% da venda líquida dos últimos 30 dias';
+    el.innerHTML = `
+      <div class="neg-topo">
+        <div><h2 class="neg-h">${gestor ? 'Painel do gestor' : comprador ? 'Meu mês' : 'Painel'}</h2>
+          <div class="muted">${gestor ? 'Quanto ainda dá para comprar, o que precisa da sua decisão e o que o time negociou.' : comprador ? 'Quanto você ainda pode comprar, o que está parado e o que você negociou.' : 'Visão de leitura do time de compras.'}</div></div>
+        ${comprador ? '<button class="btn primary" id="neg-nova2">＋ Nova negociação</button>' : ''}
+      </div>
+      <div class="panel neg-orc-topo">
+        <div class="neg-orc-cab">
+          <div><div class="neg-lbl">Quanto ainda dá para comprar este mês</div>
+            <div class="neg-grande ${orcTopo && orcTopo.livre < 0 ? 'neg-ruim' : ''}">${orcTopo && orcTopo.livre != null ? R0(Math.abs(orcTopo.livre)) : '—'}</div>
+            <div class="muted">${orcTopo && orcTopo.livre != null ? (orcTopo.livre < 0 ? 'acima do orçamento se fechar tudo o que está em negociação' : `livres, de ${R0(orcTopo.meta)} de orçamento · ${modelo}`) : (p.orcamento_disponivel ? 'sem orçamento definido no mês' : 'orçamento indisponível agora (base do ERP fora)')}</div></div>
+          ${comprador ? `<div class="neg-alc-box"><div class="neg-lbl">Sua alçada</div><b>${eu.sem_limite ? 'sem limite' : (eu.alcada_efetiva ? R0(eu.alcada_efetiva) : 'não definida')}</b><div class="muted neg-mini">por negociação</div></div>` : ''}
+        </div>
+        ${barraOrc(orcTopo)}
+        ${orcTopo && orcTopo.livre != null ? `<div class="neg-leg"><span class="l-comp">Comprado <b class="num">${R0((orcTopo.comprado || 0) + (orcTopo.pendentes || 0))}</b></span>
+          <span class="l-neg">Em negociação <b class="num">${R0(orcTopo.em_negociacao)}</b></span>
+          <span class="l-livre">Livre <b class="num">${R0(Math.max(0, orcTopo.livre))}</b></span>
+          ${!comprador && t.sem_orcamento ? `<span class="muted">${t.sem_orcamento} ${t.sem_orcamento === 1 ? 'comprador' : 'compradores'} sem orçamento no mês (fora da soma)</span>` : ''}</div>` : ''}
+      </div>
+      <div class="neg-duas">
+        <div class="panel"><h3>${gestor ? 'Precisa de você' : 'Precisa de atenção'} <span class="muted">${p.precisa.length || ''}</span></h3>
+          ${p.precisa.length ? `<div class="neg-precisa">${p.precisa.map((x, i) => `<div class="neg-pr t-${x.tipo}" data-i="${i}" tabindex="0">
+              <div><b>${esc(x.titulo)}</b><div class="neg-sub">${esc(x.texto)}</div></div><b class="num">${R0(x.valor)}</b></div>`).join('')}</div>`
+            : '<div class="muted neg-mini">Nada parado: nenhuma decisão pendente.</div>'}</div>
+        ${comprador ? listaCurta('Liberadas para fechar', NEG.lista.filter(n => n.status === 'liberada'), 'Nenhuma liberada esperando você.')
+          : `<div class="panel"><h3>Por comprador</h3>${p.compradores.map(x => `<div class="neg-comp-l">
+              <div><b>${esc(x.comprador)}</b><div class="neg-sub">${int(x.n_abertas)} em andamento${x.n_gestor ? ` · <span class="neg-ruim">${x.n_gestor} esperando você</span>` : ''}</div></div>
+              ${barraOrc(x.orcamento, true)}<div class="r">${livreTxt(x.orcamento)}</div></div>`).join('')}</div>`}
+      </div>
+      <div class="panel"><h3>O que ${comprador ? 'você negociou' : 'o time negociou'} <span class="chips neg-chips">${PERIODOS.map(([k, rr]) => `<span class="chip ${NEG.periodo === k ? 'on' : ''}" data-per="${k}">${rr}</span>`).join('')}</span></h3>
+        <div class="kpi-grid">
+          ${kpiSimples('Negociações registradas', int(r.registradas.n), null, R0(r.registradas.valor) + ' com impostos')}
+          ${kpiSimples('Fechadas', int(r.fechadas.n), null, R0(r.fechadas.valor) + (r.taxa_fechamento != null ? ` · ${dec(r.taxa_fechamento, 0)}% das encerradas` : ''))}
+          ${kpiSimples('Economia contra a última compra', R0(r.fechadas.economia), r.fechadas.economia > 0 ? 'var(--green)' : null, 'só das fechadas')}
+          ${kpiSimples('Verba conquistada', R0(r.fechadas.verba), null, 'prometida nas fechadas')}
+        </div>
+        <div class="neg-duas neg-duas-in">
+          <div><div class="d-sec">Por que não fecharam (${int(r.perdidas.n)})</div>
+            ${r.perdidas.por_motivo.length ? r.perdidas.por_motivo.map(m => { const mx = Math.max(...r.perdidas.por_motivo.map(z => z.valor)) || 1; return `<div class="neg-mot">
+              <span>${esc(m.rotulo)}</span><span class="neg-mot-b"><i style="width:${(100 * m.valor / mx).toFixed(1)}%"></i></span><span class="num">${int(m.n)} · ${R0(m.valor)}</span></div>`; }).join('')
+              : '<div class="muted neg-mini">Nenhuma negociação perdida no período.</div>'}</div>
+          ${comprador ? '' : `<div><div class="d-sec">Por comprador</div>${r.por_comprador.length ? `<table class="neg-tab-res"><thead><tr><th>Comprador</th><th class="r">Registradas</th><th class="r">Fechadas</th><th class="r">Valor fechado</th><th class="r">Economia</th><th class="r" title="Mediana de dias entre registrar e fechar">Dias até fechar</th></tr></thead><tbody>
+            ${r.por_comprador.map(x => `<tr><td>${esc(x.comprador)}</td><td class="r num">${int(x.registradas)}</td><td class="r num">${int(x.fechadas)}</td><td class="r num">${R0(x.valor_fechado)}</td><td class="r num">${R0(x.economia)}</td><td class="r num">${x.dias_ate_fechar == null ? '—' : int(x.dias_ate_fechar)}</td></tr>`).join('')}</tbody></table>` : '<div class="muted neg-mini">Nada registrado no período.</div>'}</div>`}
+        </div>
+      </div>
+      ${gestor ? compradoresEditaveis(p) : ''}`;
+    // ligações
+    const nv = $('#neg-nova2'); if (nv) nv.onclick = () => abrirForm();
+    el.querySelectorAll('[data-per]').forEach(x => x.onclick = () => { NEG.periodo = x.dataset.per; renderPainel(); });
+    el.querySelectorAll('.neg-pr').forEach(x => {
+      const it = p.precisa[+x.dataset.i];
+      const ir = () => {
+        if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
+        else abrirDetalhe(it.id);
+      };
+      x.onclick = ir; x.onkeydown = e => { if (e.key === 'Enter') ir(); };
+    });
+    ligarCurtas(el);
+    if (gestor) ligarCompradores(p);
+  }
+
+  function compradoresEditaveis(p) {
+    const porComp = p.modelo_orcamento === 'comprador';
+    return `<div class="panel" id="neg-comps"><h3>Compradores: orçamento do mês e alçada
+        ${porComp ? '<button class="btn sm" id="neg-copiar" title="Para quem ainda não tem orçamento neste mês">Copiar orçamento do mês passado</button>' : ''}</h3>
+      <div class="neg-padrao"><span>Alçada padrão (quem não tem a sua):</span>
+        <input type="number" min="0" step="1000" id="neg-padrao" value="${p.alcada_padrao || ''}" placeholder="sem alçada padrão">
+        <button class="btn sm" id="neg-padrao-ok">Salvar</button>
+        <span class="muted neg-mini">Passou da alçada ou do orçamento, a negociação vem para você antes de fechar.${porComp ? '' : ' O orçamento desta empresa é automático: 65% da venda dos últimos 30 dias.'}</span></div>
+      <div class="tbl-wrap"><table><thead><tr><th>Comprador</th><th class="r">Orçamento do mês</th><th class="r">Comprado</th>
+        <th class="r">Em negociação</th><th class="r">Livre</th><th class="r">Alçada por negociação</th><th>Sem limite</th><th></th></tr></thead><tbody>
+        ${p.compradores.map(x => { const o = x.orcamento || {}; return `<tr data-cod="${x.codcomprador}">
+          <td><b>${esc(x.comprador)}</b></td>
+          <td class="r">${porComp ? `<input type="number" min="0" step="1000" class="neg-meta" value="${o.meta || ''}" placeholder="sem orçamento">` : `<span class="num">${o.meta ? R0(o.meta) : '—'}</span>`}</td>
+          <td class="r num">${o.meta ? R0((o.comprado || 0) + (o.pendentes || 0)) : '—'}</td>
+          <td class="r num">${R0(o.em_negociacao || 0)}</td>
+          <td class="r num ${o.livre != null && o.livre < 0 ? 'neg-ruim' : ''}">${o.livre == null ? '—' : R0(o.livre)}</td>
+          <td class="r"><input type="number" min="0" step="1000" class="neg-alc" value="${x.alcada || ''}" placeholder="${p.alcada_padrao ? 'padrão ' + int(p.alcada_padrao) : 'não definida'}"></td>
+          <td><input type="checkbox" class="neg-sem" ${x.sem_limite ? 'checked' : ''}></td>
+          <td><button class="btn sm neg-alc-ok">Salvar</button></td></tr>`; }).join('')}
+      </tbody></table></div></div>`;
+  }
+
+  function ligarCompradores(p) {
+    const box = $('#neg-comps'); if (!box) return;
+    $('#neg-padrao-ok').onclick = async () => {
+      try { await enviar('/negociacao/api/config', { alcada_padrao: $('#neg-padrao').value || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
+      catch (e) { toast(e.message, true); }
+    };
+    const cp = $('#neg-copiar');
+    if (cp) cp.onclick = async () => {
+      try { const j = await enviar('/negociacao/api/metas/copiar', {}); toast(j.copiadas ? `Orçamento copiado para ${j.copiadas} ${j.copiadas === 1 ? 'comprador' : 'compradores'} ✓` : 'Todos já têm orçamento neste mês.'); renderPainel(); }
+      catch (e) { toast(e.message, true); }
+    };
+    box.querySelectorAll('tr[data-cod]').forEach(tr => {
+      tr.querySelector('.neg-alc-ok').onclick = async () => {
+        try {
+          const cod = tr.dataset.cod, meta = tr.querySelector('.neg-meta');
+          await enviar('/negociacao/api/compradores/' + cod, { alcada: tr.querySelector('.neg-alc').value || null, sem_limite: tr.querySelector('.neg-sem').checked }, 'PUT');
+          if (meta) await enviar(`/negociacao/api/compradores/${cod}/meta`, { meta: meta.value || 0 }, 'PUT');
+          NEG.ctx = null; toast('Salvo ✓'); renderPainel();
+        } catch (e) { toast(e.message, true); }
+      };
+    });
   }
 
   function listaCurta(titulo, arr, vazio) {
@@ -704,75 +835,7 @@
       x.onkeydown = e => { if (e.key === 'Enter') abrirDetalhe(+x.dataset.id); };
     });
   }
-
-  async function pintarPainelGestor(c, el) {
-    const L = NEG.lista, esperando = L.filter(n => n.status === 'gestor');
-    const vencidas = L.filter(n => ABERTOS.includes(n.status) && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO());
-    el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Painel do gestor</h2>
-        <div class="muted">O que precisa da sua decisão e quanto cada comprador pode fechar sozinho.</div></div></div>
-      <div class="neg-duas">${listaCurta('Esperando você', esperando, 'Nenhuma negociação esperando liberação.')}
-        ${listaCurta('Fornecedor não respondeu no prazo', vencidas, 'Nenhum prazo de resposta vencido.')}</div>
-      <div class="panel" id="neg-comps"><h3>Compradores: orçamento do mês e alçada</h3>${LOADER}</div>`;
-    ligarCurtas(el);
-    try {
-      const j = await getJSON('/negociacao/api/compradores?' + qs({ unidade: unidade() }));
-      const box = $('#neg-comps');
-      box.innerHTML = `<h3>Compradores: orçamento do mês e alçada</h3>
-        <div class="neg-padrao"><span>Alçada padrão (quem não tem a sua):</span>
-          <input type="number" min="0" step="1000" id="neg-padrao" value="${j.alcada_padrao || ''}" placeholder="sem alçada padrão">
-          <button class="btn sm" id="neg-padrao-ok">Salvar</button>
-          <span class="muted neg-mini">Passou da alçada, a negociação vai para você antes de fechar.</span></div>
-        <div class="tbl-wrap"><table><thead><tr><th>Comprador</th><th class="r">Orçamento do mês</th><th class="r">Comprado</th>
-          <th class="r">Em negociação</th><th class="r">Livre</th><th class="r">Abertas</th><th class="r">Alçada por negociação</th><th>Sem limite</th><th></th></tr></thead><tbody>
-          ${(j.compradores || []).map(x => { const o = x.orcamento || {}; return `<tr data-cod="${x.codcomprador}">
-            <td><b>${esc(x.comprador)}</b></td>
-            <td class="r num">${o.meta ? R0(o.meta) : '—'}</td><td class="r num">${o.meta ? R0((o.comprado || 0) + (o.pendentes || 0)) : '—'}</td>
-            <td class="r num">${R0(o.em_negociacao || 0)}</td>
-            <td class="r num ${o.livre != null && o.livre < 0 ? 'neg-ruim' : ''}">${o.livre == null ? '—' : R0(o.livre)}</td>
-            <td class="r num">${int(x.n_abertas)}</td>
-            <td class="r"><input type="number" min="0" step="1000" class="neg-alc" value="${x.alcada || ''}" placeholder="${j.alcada_padrao ? 'padrão ' + int(j.alcada_padrao) : 'não definida'}"></td>
-            <td><input type="checkbox" class="neg-sem" ${x.sem_limite ? 'checked' : ''}></td>
-            <td><button class="btn sm neg-alc-ok">Salvar</button></td></tr>`; }).join('')}
-        </tbody></table></div>`;
-      $('#neg-padrao-ok').onclick = async () => {
-        try { await enviar('/negociacao/api/config', { alcada_padrao: $('#neg-padrao').value || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
-        catch (e) { toast(e.message, true); }
-      };
-      box.querySelectorAll('tr[data-cod]').forEach(tr => {
-        tr.querySelector('.neg-alc-ok').onclick = async () => {
-          try {
-            await enviar('/negociacao/api/compradores/' + tr.dataset.cod, { alcada: tr.querySelector('.neg-alc').value || null, sem_limite: tr.querySelector('.neg-sem').checked }, 'PUT');
-            NEG.ctx = null; toast('Alçada salva ✓');
-          } catch (e) { toast(e.message, true); }
-        };
-      });
-    } catch (e) { $('#neg-comps').innerHTML = `<h3>Compradores</h3><div class="empty">${esc(e.message)}</div>`; }
-  }
-
-  async function pintarPainelComprador(c, el) {
-    const L = NEG.lista;
-    const minhas = st => L.filter(n => st.includes(n.status));
-    el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">${c.papel === 'comprador' ? 'Meu mês' : 'Painel'}</h2>
-        <div class="muted">${c.papel === 'comprador' ? 'Quanto você ainda pode comprar e o que está parado.' : 'Visão de leitura das negociações.'}</div></div>
-        ${c.papel === 'comprador' ? '<button class="btn primary" id="neg-nova2">＋ Nova negociação</button>' : ''}</div>
-      ${c.papel === 'comprador' ? `<div class="kpi-grid" id="neg-meu-orc">${LOADER}</div>` : ''}
-      <div class="neg-duas">${listaCurta('Esperando o gestor', minhas(['gestor']), 'Nada esperando o gestor.')}
-        ${listaCurta('Liberadas para fechar', minhas(['liberada']), 'Nenhuma liberada esperando você.')}</div>
-      ${listaCurta('Esperando fornecedor', minhas(['fornecedor']), 'Nenhuma esperando resposta de fornecedor.')}`;
-    ligarCurtas(el);
-    const nv = $('#neg-nova2'); if (nv) nv.onclick = () => abrirForm();
-    if (c.papel !== 'comprador') return;
-    try {
-      const j = await getJSON('/negociacao/api/orcamento?' + qs({ unidade: unidade() }));
-      const o = j.orcamento;
-      $('#neg-meu-orc').innerHTML = o && o.livre != null ? `
-        ${kpiSimples('Orçamento do mês', R0(o.meta))}${kpiSimples('Comprado', R0(o.comprado + (o.pendentes || 0)))}
-        ${kpiSimples('Em negociação', R0(o.em_negociacao))}${kpiSimples('Livre', R0(o.livre), o.livre < 0 ? 'var(--red)' : 'var(--green)')}
-        ${kpiSimples('Sua alçada', j.sem_limite ? 'sem limite' : (j.alcada ? R0(j.alcada) : 'não definida'))}`
-        : `${kpiSimples('Orçamento do mês', 'não definido')}${kpiSimples('Sua alçada', j.sem_limite ? 'sem limite' : (j.alcada ? R0(j.alcada) : 'não definida'))}`;
-    } catch (e) { $('#neg-meu-orc').innerHTML = ''; }
-  }
-  const kpiSimples = (r, v, cor) => `<div class="card kpi"><div class="k-label">${esc(r)}</div><div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${v}</div></div>`;
+  const kpiSimples = (r, v, cor, sub) => `<div class="card kpi"><div class="k-label">${esc(r)}</div><div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${v}</div>${sub ? `<div class="k-sub">${sub}</div>` : ''}</div>`;
 
   function renderCotacoes() {
     $('#v-neg_cotacoes').innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Cotações</h2>
