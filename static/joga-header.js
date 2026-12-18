@@ -19,6 +19,7 @@
   const AREAS = {
     comercial: { rotulo: 'Comercial', href: '/', dica: 'Vendas, carteira e metas' },
     compras: { rotulo: 'Gestão de Estoque', href: '/estoque/', dica: 'Reposição, ruptura, validade e pedidos' },
+    agendamento: { rotulo: 'Agendamento', href: '/agendamento/', dica: 'Agenda de recebimento e portaria' },
   };
   const ROTULO_ADMIN = 'Administração';
 
@@ -70,6 +71,7 @@
 
   function localAtual() {
     if (emCompras()) return 'compras';
+    if (location.pathname.startsWith('/agendamento')) return 'agendamento';
     if (emAdmin()) return 'admin';
     return 'comercial';
   }
@@ -307,16 +309,19 @@
     document.documentElement.classList.toggle('nav-recolhida', rec);
     document.documentElement.classList.toggle('nav-estoque', estoque);
     const ativo = hrefAtivo(location.pathname);
-    const grupos = (estoque ? gruposEstoque() : GRUPOS).concat([GRUPO_ADMIN]);
+    // Módulo com menu PRÓPRIO (ex.: Agendamento): a página declara `window.JOGA_MENU` antes de
+    // carregar este arquivo. Sem ela, nada muda para o Comercial e a Gestão de Estoque.
+    const proprio = !estoque && window.JOGA_MENU;
+    const grupos = (proprio ? proprio.grupos : estoque ? gruposEstoque() : GRUPOS).concat([GRUPO_ADMIN]);
 
     const nav = document.createElement('aside');
     nav.className = 'side-nav';
     nav.setAttribute('aria-label', 'Menu');
     nav.innerHTML = `
       <div class="topo">
-        <a class="marca" href="${estoque ? '/estoque/' : '/'}" title="Início">
+        <a class="marca" href="${proprio ? proprio.home : estoque ? '/estoque/' : '/'}" title="Início">
           <img src="/static/joga-mark.svg" alt="JOGA">
-          <span class="texto"><b>JOGA</b><small>${estoque ? 'Estoque' : 'Analytics'}</small></span>
+          <span class="texto"><b>JOGA</b><small>${proprio ? esc(proprio.nome) : estoque ? 'Estoque' : 'Analytics'}</small></span>
         </a>
         <button type="button" class="recolher" title="${rec ? 'Mostrar menu' : 'Recolher menu'}">${rec ? '»' : '«'}</button>
       </div>

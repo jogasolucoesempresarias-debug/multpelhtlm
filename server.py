@@ -272,7 +272,9 @@ def admin_required(f):
 # fica com 1 área efetiva e cai direto no Compras, sem nenhum caso especial no código.
 MODULOS = [m.strip() for m in os.getenv('MODULOS', 'comercial,compras').split(',') if m.strip()]
 
-AREAS_VALIDAS = ('comercial', 'compras')
+AREAS_VALIDAS = ('comercial', 'compras', 'agendamento')
+# Onde cada área começa (fonte única do destino; o portal e o cabeçalho têm a mesma lista no front).
+HOME_AREA = {'comercial': '/', 'compras': '/estoque/', 'agendamento': '/agendamento/'}
 
 
 def normalizar_areas(bruto):
@@ -307,10 +309,10 @@ def destino_pos_login():
     if not efetivas:
         return None                     # sem área contratada/liberada — chamador trata
     if len(efetivas) == 1:
-        return '/estoque/' if efetivas[0] == 'compras' else '/'
+        return HOME_AREA.get(efetivas[0], '/')
     padrao = session.get('area_padrao') or 'portal'
-    if padrao in ('comercial', 'compras'):
-        return '/estoque/' if padrao == 'compras' else '/'
+    if padrao in efetivas:
+        return HOME_AREA.get(padrao, '/')
     return '/portal'
 
 
@@ -360,6 +362,34 @@ if negociacao_bp is not None:
     app.register_blueprint(cotacao_publica_bp)
 
 
+# ── Módulo Agendamento de recebimento (opcional, por instância: MODULOS=...,agendamento) ──
+# Módulo PRÓPRIO da tela inicial (área `agendamento`), não um pedaço do Compras: quem opera é o
+# recebimento/portaria, que não deve ver estoque nem orçamento. Mesma política da Negociação:
+# registrado sempre, a guarda do módulo responde 404 quando desligado, import tolerante a falha.
+try:
+    from agendamento import bp as agendamento_bp
+except Exception as _e_ag:                                         # noqa: BLE001
+    agendamento_bp = None
+    print(f"[MODULOS] Agendamento indisponível ({_e_ag}) — /agendamento responde 404.")
+
+
+def _guard_agendamento():
+    """Login + acesso à área Agendamento, para tudo sob /agendamento."""
+    negado = login_required(lambda: None)()
+    if negado is not None:
+        return negado
+    if not tem_area('agendamento'):
+        if '/api/' in request.path:
+            return jsonify({'ok': False, 'error': 'Sem acesso ao módulo Agendamento'}), 403
+        destino = destino_pos_login()
+        return redirect(destino) if destino else Response('Sem acesso ao módulo Agendamento', status=403)
+
+
+if agendamento_bp is not None:
+    agendamento_bp.before_request(_guard_agendamento)
+    app.register_blueprint(agendamento_bp)
+
+
 # ── Guarda de módulo do Comercial ──
 # O Comercial tem ~92 rotas declaradas direto no app (não é blueprint), então não dá pra
 # "não registrar". A guarda nega no request. Regra DENY BY DEFAULT: em vez de listar o que
@@ -406,7 +436,8 @@ def _guard_comercial():
     p = request.path
     # /negociacao é parte do Compras: quem guarda é o blueprint dele (módulo + login + área).
     # /cotacao/<código> é a página pública do fornecedor: guarda própria (negociacao/publico.py).
-    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao', '/cotacao/')):
+    # /agendamento é módulo próprio da tela inicial: guarda no blueprint dele (módulo + login + área).
+    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao', '/cotacao/', '/agendamento')):
         return
 
     # 1) Módulo não contratado nesta instância
@@ -414,7 +445,15 @@ def _guard_comercial():
         # A raiz é o endereço que o usuário digita. Num cliente que só tem Compras ela deve
         # levar ao produto, não a um 404 — 404 na home passa impressão de sistema quebrado.
         if p == '/':
-            return redirect('/estoque/' if 'compras' in MODULOS else '/login')
+            # Logado: vai para o destino DELE (o porteiro só tem o Agendamento; mandá-lo ao
+            # /estoque/ dava "sem acesso"). Sem login: o produto principal da instância.
+            if 'user_id' in session:
+                destino = destino_pos_login()
+                if destino and destino != '/':
+                    return redirect(destino)
+            if 'compras' in MODULOS:
+                return redirect('/estoque/')
+            return redirect('/agendamento/' if 'agendamento' in MODULOS else '/login')
         if '/api/' in p:
             return jsonify({'ok': False, 'error': 'Módulo Comercial não contratado'}), 404
         return Response('Módulo Comercial não contratado', status=404)
@@ -10312,6 +10351,20 @@ def _expurgar_log(meses=12):
         return 0
 
 
+def _flags_gestor_ligados():
+    """Colunas de "gestor" dos módulos opcionais LIGADOS nesta instância. Desligado, a coluna nem
+    é lida nem gravada (numa instância sem o módulo ela pode nem existir). A coluna nasce no DDL
+    do próprio módulo (`negociacao/store.py`, `agendamento/store.py`)."""
+    return [col for col, mod in (('gestor_compras', 'negociacao'), ('gestor_recebimento', 'agendamento'))
+            if mod in MODULOS]
+
+
+def _gravar_flags_gestor(cur, user_id, data):
+    for col in _flags_gestor_ligados():
+        if col in data:
+            cur.execute(f"UPDATE multpel_users SET {col} = %s WHERE id = %s", (bool(data[col]), user_id))
+
+
 @app.route('/api/admin/users', methods=['GET'])
 @admin_required
 def api_admin_users_list():
@@ -10346,6 +10399,15 @@ def api_admin_users_list():
             # quem pode gravar a régua OFICIAL do ⚙ Parâmetros (módulo Compras)
             'pode_parametrizar': bool(r[22]),
         })
+    flags = _flags_gestor_ligados()
+    if flags:
+        try:
+            cur.execute(f"SELECT id, {', '.join(f'COALESCE({c}, false)' for c in flags)} FROM multpel_users")
+            por_id = {r[0]: dict(zip(flags, (bool(x) for x in r[1:]))) for r in cur.fetchall()}
+            for u in users:
+                u.update(por_id.get(u['id'], {}))
+        except psycopg2.Error:
+            conn.rollback()           # coluna ainda não criada (módulo acabou de ser ligado): segue sem
     cur.close()
     conn.close()
     return jsonify({'ok': True, 'users': users})
@@ -10429,6 +10491,7 @@ def api_admin_users_create():
              Json(areas), int(codcomprador) if codcomprador else None, Json(relatorios_estoque))
         )
         novo_id = cur.fetchone()[0]
+        _gravar_flags_gestor(cur, novo_id, data)
         conn.commit()
     except psycopg2.IntegrityError as e:
         conn.rollback()
@@ -10523,14 +10586,17 @@ def api_admin_users_update(user_id):
         sets.append("password_hash = %s")
         valores.append(generate_password_hash(data['senha']))
         sets.append("must_change_password = true")
-    if not sets:
+    so_flags = not sets and any(c in data for c in _flags_gestor_ligados())
+    if not sets and not so_flags:
         return jsonify({'ok': False, 'error': 'Nada pra atualizar'}), 400
 
     valores.append(user_id)
     conn = get_db()
     cur = conn.cursor()
     try:
-        cur.execute(f"UPDATE multpel_users SET {', '.join(sets)} WHERE id = %s", valores)
+        if sets:
+            cur.execute(f"UPDATE multpel_users SET {', '.join(sets)} WHERE id = %s", valores)
+        _gravar_flags_gestor(cur, user_id, data)
         conn.commit()
     except psycopg2.IntegrityError:
         conn.rollback()

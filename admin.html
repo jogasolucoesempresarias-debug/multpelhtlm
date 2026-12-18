@@ -234,15 +234,32 @@
           <span style="color:var(--text-dim);font-size:0.72rem;font-weight:400;">— o que esta pessoa pode abrir</span>
         </label>
         <div style="display:flex;gap:18px;padding:10px 12px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;">
-          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
+          <label id="lb_area_comercial" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
             <input type="checkbox" id="f_area_comercial" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
             Comercial
           </label>
-          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
+          <label id="lb_area_compras" style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
             <input type="checkbox" id="f_area_compras" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
             Gestão de Estoque
           </label>
+          <label id="lb_area_agendamento" style="display:none;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
+            <input type="checkbox" id="f_area_agendamento" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
+            Agendamento
+          </label>
         </div>
+      </div>
+      <!-- Gestores dos módulos opcionais: só aparecem onde o módulo está ligado e com a área marcada. -->
+      <div class="ff full" id="ff_gestores" style="display:none;">
+        <label id="lb_gestor_compras" style="display:none;align-items:center;gap:6px;cursor:pointer;"
+               title="Acompanha todos os compradores na Negociação: libera, pede para renegociar, define orçamento e alçada.">
+          <input type="checkbox" id="f_gestor_compras" style="width:auto;">
+          Gestor de compras (Negociação): acompanha todos os compradores e libera negociações
+        </label>
+        <label id="lb_gestor_recebimento" style="display:none;align-items:center;gap:6px;cursor:pointer;margin-top:6px;"
+               title="Configura os locais de recebimento: docas, horários, tempo de descarga e regras da agenda.">
+          <input type="checkbox" id="f_gestor_recebimento" style="width:auto;">
+          Gestor de recebimento (Agendamento): configura lojas, docas, horários e regras da agenda
+        </label>
       </div>
       <div class="ff">
         <label>Nome</label>
@@ -670,7 +687,21 @@ function atualizarVisibilidadeRoleFields() {
 
   mostrar('ff_codcomprador',       temCompras);
   mostrar('ff_relatorios_estoque', temCompras);
+
+  // Gestores dos módulos opcionais (Negociação / Agendamento): só com o módulo e a área.
+  const temAgendamento = document.getElementById('f_area_agendamento').checked;
+  const gCompras = _modulos.includes('negociacao') && temCompras;
+  const gReceb = _modulos.includes('agendamento') && temAgendamento;
+  const flex = (id, ok) => { const el = document.getElementById(id); if (el) el.style.display = ok ? 'flex' : 'none'; };
+  flex('lb_gestor_compras', gCompras);
+  flex('lb_gestor_recebimento', gReceb);
+  mostrar('ff_gestores', gCompras || gReceb);
 }
+
+// Áreas de TRABALHO contratadas (o MODULOS também traz módulos que não são área, como a
+// negociação e a IA — contá-los mostrava o bloco de áreas, e o "Comercial", onde não há Comercial).
+const AREAS_MOD = ['comercial', 'compras', 'agendamento'];
+const areasContratadas = () => _modulos.filter(m => AREAS_MOD.includes(m));
 
 // ── Fusão: acesso por área, comprador vinculado e relatórios de Compras ──
 let _relEstoqueSel = [];      // views marcadas no modal
@@ -682,21 +713,24 @@ function areasDoModal() {
   const a = [];
   if (document.getElementById('f_area_comercial').checked) a.push('comercial');
   if (document.getElementById('f_area_compras').checked) a.push('compras');
-  return a;
+  if (document.getElementById('f_area_agendamento').checked) a.push('agendamento');
+  return a.filter(x => areasContratadas().includes(x));
 }
 
 function setAreasNoModal(areas) {
   const lista = Array.isArray(areas) && areas.length ? areas : ['comercial'];
   document.getElementById('f_area_comercial').checked = lista.includes('comercial');
   document.getElementById('f_area_compras').checked = lista.includes('compras');
-  // Com 1 módulo contratado não há escolha a fazer: esconde o bloco e força a área daquele módulo.
+  document.getElementById('f_area_agendamento').checked = lista.includes('agendamento');
+  const contratadas = areasContratadas();
+  AREAS_MOD.forEach(a => { document.getElementById('lb_area_' + a).style.display = contratadas.includes(a) ? 'flex' : 'none'; });
+  // Com 1 área contratada não há escolha a fazer: esconde o bloco e força a área daquele módulo.
   const bloco = document.getElementById('ff_areas');
-  if (_modulos.length > 1) {
+  if (contratadas.length > 1) {
     bloco.style.display = '';
   } else {
     bloco.style.display = 'none';
-    document.getElementById('f_area_comercial').checked = _modulos.includes('comercial');
-    document.getElementById('f_area_compras').checked = _modulos.includes('compras');
+    AREAS_MOD.forEach(a => { document.getElementById('f_area_' + a).checked = contratadas.includes(a); });
   }
 }
 
@@ -767,6 +801,8 @@ function abrirNovo() {
   document.getElementById('f_cron_enabled').checked = false;
   document.getElementById('f_email_proximo_pedido').checked = false;
   document.getElementById('f_pode_parametrizar').checked = false;
+  document.getElementById('f_gestor_compras').checked = false;
+  document.getElementById('f_gestor_recebimento').checked = false;
   document.getElementById('f_email_alerta_cobertura').checked = false;
   document.getElementById('f_ativo').checked = true;
   document.getElementById('f_cron_horario').value = '08:00';
@@ -802,6 +838,8 @@ function abrirEdicao(id) {
   document.getElementById('f_cron_enabled').checked = !!u.cron_enabled;
   document.getElementById('f_email_proximo_pedido').checked = !!u.email_proximo_pedido;
   document.getElementById('f_pode_parametrizar').checked = !!u.pode_parametrizar;
+  document.getElementById('f_gestor_compras').checked = !!u.gestor_compras;
+  document.getElementById('f_gestor_recebimento').checked = !!u.gestor_recebimento;
   document.getElementById('f_email_alerta_cobertura').checked = !!u.email_alerta_cobertura;
   document.getElementById('f_ativo').checked = !!u.ativo;
   document.getElementById('f_cron_horario').value = (u.cron_horario || '08:00').substring(0, 5);
@@ -867,6 +905,9 @@ async function salvar() {
       codcomprador: temCompras ? (extrairCodigo(document.getElementById('f_codcomprador').value) || null) : null,
       relatorios_estoque: temCompras ? _relEstoqueSel.slice() : [],
     };
+    // gestor dos módulos opcionais: só manda onde o módulo existe (o servidor também ignora fora dele)
+    if (_modulos.includes('negociacao')) body.gestor_compras = temCompras && document.getElementById('f_gestor_compras').checked;
+    if (_modulos.includes('agendamento')) body.gestor_recebimento = areas.includes('agendamento') && document.getElementById('f_gestor_recebimento').checked;
     const senha = document.getElementById('f_senha').value.trim();
     if (senha) body.senha = senha;
 

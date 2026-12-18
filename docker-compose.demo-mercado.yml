@@ -2,7 +2,7 @@
 # Stack DEMO DE SUPERMERCADO — mercado.jogasolucoes.com.br  (Portainer / Swarm + Traefik)
 #
 # A demo do módulo Negociação. Mesmo código da produção; o que muda é ENV:
-#   · MODULOS=compras,negociacao — só a Gestão de Estoque + Negociação (sem Comercial);
+#   · MODULOS=compras,negociacao,agendamento — Gestão de Estoque + Negociação + Agendamento (sem Comercial);
 #   · DATA_SOURCE=postgres       — base sintética própria, NUNCA o Power BI de cliente;
 #   · DEMO_PERFIL=mercado        — o gerador monta um supermercado (2 lojas, 4 compradores por
 #                                  setor, fornecedor de uma categoria só).
@@ -15,7 +15,7 @@
 #
 # Auto-contido: Postgres (volume) + Redis próprios e o serviço `mercado-seed`, que monta a base
 # no 1º deploy (~4 min; idempotente — redeploys pulam). Login: `ADMIN_EMAIL` / `ADMIN_SENHA` e os
-# usuários gestor@ / comprador@ / comprador2@ (senha `DEMO_USUARIOS_SENHA`).
+# usuários gestor@ / comprador@ / comprador2@ / recebimento@ (senha `DEMO_USUARIOS_SENHA`).
 #
 # 🔒 SEM POWERBI_* de propósito. Senhas e chaves vêm do ENV DA STACK (repo público):
 #      MERCADO_TAG · MERCADO_SECRET_KEY · MERCADO_DB_PASSWORD · MERCADO_ADMIN_SENHA ·
@@ -35,7 +35,7 @@ services:
       FLASK_ENV: "production"
       TZ: "America/Sao_Paulo"
       SECRET_KEY: "${MERCADO_SECRET_KEY}"
-      MODULOS: "compras,negociacao"
+      MODULOS: "compras,negociacao,agendamento"
       # supermercado: o gestor define o orçamento de cada comprador no mês (não é 65% da venda)
       ORCAMENTO_MODELO: "comprador"
       DATA_SOURCE: "postgres"
@@ -91,7 +91,7 @@ services:
     environment:
       TZ: "America/Sao_Paulo"
       DEMO_PERFIL: "mercado"
-      MODULOS: "compras,negociacao"
+      MODULOS: "compras,negociacao,agendamento"
       # ⚠️ As MESMAS lojas do app: o histórico do estoque (aba Evolução) é gravado por unidade.
       # Sem isto o seed grava as unidades padrão do código (as do cliente) e a Evolução das lojas
       # abre vazia.

@@ -919,6 +919,38 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
   idêntico (gate `tests/test_demo_mercado.py`). Imagem pelo código do commit (`sha-…`), nunca
   `:latest` nem `:teste`.
 
+## 🚚 Módulo Agendamento de recebimento — **opcional, por instância** (em construção, branch `feat/agendamento`)
+
+O fornecedor marca o horário de entrega num link, o mercado sabe antes quem vem e com o quê, e a
+portaria registra o dia. Plano completo fora do repositório (público): `JOGA-Negociacao/PLANO-AGENDAMENTO.md`.
+
+- **Módulo PRÓPRIO da tela inicial**, não um pedaço do Compras: área nova `agendamento` em
+  `multpel_users.areas`, cartão no `/portal`, item no seletor do cabeçalho, caixa no cadastro do
+  Admin. Quem tem só esta área (o porteiro) entra direto no módulo e não vê estoque, orçamento nem
+  negociação. Fonte única do destino de cada área: `server.HOME_AREA` + `destino_pos_login()`.
+- **Interruptor:** `MODULOS=...,agendamento`. Desligado: `/agendamento/*` em **404**, a área não vale
+  para ninguém (mesmo gravada no cadastro), nada no portal, no cabeçalho ou no Admin, nenhuma
+  requisição. Import tolerante a falha no `server.py`, guarda de login + área (`_guard_agendamento`).
+- **Menu próprio** pelo gancho `window.JOGA_MENU` do `joga-header.js` (a página declara os grupos;
+  Comercial e Gestão de Estoque seguem montando o menu como antes).
+- **Papéis:** gestor de recebimento (admin ou a marca `gestor_recebimento`, no Admin) configura;
+  os demais operam. O Admin também ganhou a marca **"Gestor de compras"** da Negociação, que antes
+  só o seed da demo preenchia. As duas só aparecem (e só são lidas/gravadas) com o módulo ligado
+  (`server._flags_gestor_ligados`).
+- **Fase 0 (feita):** pacote `agendamento/` (`core.py` puro, `store.py`, `routes.py`, página própria) e a
+  **Configuração**: por local de recebimento (= filial de estoque) docas e horário por dia da
+  semana; regras da agenda (intervalo, folga, antecedência, tolerância) e tempo de descarga
+  (fixo + minutos por palete por tipo; carga batida convertida em paletes e mais lenta). A tela
+  mostra a cada número mudado **quantos caminhões cabem** (`/agendamento/api/simular`, a mesma conta
+  do servidor) e copia a configuração de uma loja para as outras. Portaria, Agenda e Fornecedores
+  com o estado vazio verdadeiro (as fases 1–2 trazem a agenda, a portaria e o link do fornecedor).
+- **Achado de passagem:** numa instância **sem Comercial**, a raiz `/` mandava todo mundo ao
+  `/estoque/`, sem olhar a área da pessoa; agora segue o `destino_pos_login()` de quem está logado.
+- **Demo de mercado:** `MODULOS=compras,negociacao,agendamento`; o seed cria `recebimento@` (só o
+  Agendamento), dá ao `gestor@` a área e a marca de gestor de recebimento, e configura as duas lojas
+  (docas e horários diferentes).
+- Gate: `tests/test_agendamento_fase0.py`.
+
 ## 📦 Módulo Compras (features)
 
 Navegação em 2 níveis: **Visão · Comprar · Pedidos · Estoque · Análise** (23 abas) + a tela de

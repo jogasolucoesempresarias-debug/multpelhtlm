@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>JOGA — Agendamento de recebimento</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/joga-mark.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<!-- sem o fetch-resiliente.js: ele é a linha "BI: atualizado…" das telas de BI, que aqui não existe -->
+<link rel="stylesheet" href="/static/tema.css">
+<link rel="stylesheet" href="/static/agendamento/agendamento.css">
+<script>try{var t=localStorage.getItem("joga:tema");if(t==="claro")document.documentElement.dataset.tema=t;}catch(e){}</script>
+<!-- Menu PRÓPRIO do módulo: o joga-header.js lê isto antes de montar o menu lateral. Os itens são
+     âncoras (#portaria…): a tela troca de visão sem recarregar. "Configuração" nasce oculta e só
+     aparece para o gestor de recebimento (o servidor recusa a gravação para os demais). -->
+<script>
+window.JOGA_MENU = { home: '/agendamento/', nome: 'Recebimento', grupos: [
+  { nome: 'Agendamento', itens: [
+    { href: '#portaria', view: 'portaria', rotulo: 'Portaria', ic: '🚪' },
+    { href: '#agenda', view: 'agenda', rotulo: 'Agenda', ic: '🗓️' },
+    { href: '#fornecedores', view: 'fornecedores', rotulo: 'Fornecedores', ic: '🏷️' },
+    { href: '#configuracao', view: 'configuracao', rotulo: 'Configuração', ic: '⚙️', oculto: true },
+  ] },
+] };
+</script>
+</head>
+<body data-page="agendamento">
+<div class="top-bar" data-joga-header data-titulo="Agendamento de recebimento"></div>
+<script src="/static/joga-header.js"></script>
+
+<main class="ag-main">
+  <section class="ag-view" id="v-portaria" hidden></section>
+  <section class="ag-view" id="v-agenda" hidden></section>
+  <section class="ag-view" id="v-fornecedores" hidden></section>
+  <section class="ag-view" id="v-configuracao" hidden></section>
+</main>
+<div class="ag-toast" id="ag-toast" role="status" aria-live="polite"></div>
+
+<script src="/static/agendamento/agendamento.js"></script>
+</body>
+</html>

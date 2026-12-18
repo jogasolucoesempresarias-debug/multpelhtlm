@@ -46,20 +46,48 @@ def _comprador_do_setor(cur, codepto):
     return (r[0], r[1]) if r else (None, None)
 
 
-def _upsert(cur, email, nome, senha, role="viewer", codcomprador=None, gestor=False):
+def _upsert(cur, email, nome, senha, role="viewer", codcomprador=None, gestor=False, areas=None,
+            gestor_receb=False):
+    areas = areas or ["compras"]
     cur.execute("SELECT id FROM multpel_users WHERE email = %s", (email,))
     r = cur.fetchone()
-    campos = (nome, role, codcomprador, gestor, json.dumps(["compras"]), "compras")
+    padrao = areas[0] if len(areas) == 1 else "portal"
+    campos = (nome, role, codcomprador, gestor, json.dumps(areas), padrao)
     if r:
         cur.execute("""UPDATE multpel_users SET nome=%s, role=%s, codcomprador=%s, gestor_compras=%s,
                        areas=%s::jsonb, area_padrao=%s, ativo=true, must_change_password=false
                        WHERE id=%s""", campos + (r[0],))
+        uid = r[0]
     else:
         cur.execute("""INSERT INTO multpel_users (nome, email, password_hash, role, codcomprador,
                        gestor_compras, areas, area_padrao, ativo, must_change_password)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,true,false)""",
+                       VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,true,false) RETURNING id""",
                     (nome, email, generate_password_hash(senha), role, codcomprador, gestor,
-                     json.dumps(["compras"]), "compras"))
+                     json.dumps(areas), padrao))
+        uid = cur.fetchone()[0]
+    if gestor_receb is not None and _agendamento_ligado():
+        cur.execute("UPDATE multpel_users SET gestor_recebimento = %s WHERE id = %s", (bool(gestor_receb), uid))
+
+
+def _agendamento_ligado():
+    return "agendamento" in [m.strip() for m in os.getenv("MODULOS", "").split(",")]
+
+
+def _locais_recebimento(cur):
+    """Módulo Agendamento (fase 0): os locais de recebimento já configurados — docas e horários
+    diferentes por loja, para a demo mostrar a estimativa de cada uma — e o porteiro."""
+    from agendamento import core as ag
+    cur.execute("SELECT DISTINCT trim(codfilial::text) FROM pcpedido ORDER BY 1")
+    filiais = [r[0] for r in cur.fetchall()]
+    for i, f in enumerate(filiais):
+        horarios = dict(ag.HORARIOS_PADRAO)
+        if i:                                   # a 2ª loja é menor: abre mais tarde e não recebe sábado
+            horarios.update({str(d): ["07:00", "13:00"] for d in range(5)})
+            horarios["5"] = None
+        dados = ag.validar_local({"docas": 3 if i == 0 else 2, "horarios": horarios})
+        cur.execute("""INSERT INTO ag_local (codfilial, ativo, docas, horarios) VALUES (%s, true, %s, %s)
+                       ON CONFLICT (codfilial) DO NOTHING""", (f, dados["docas"], json.dumps(dados["horarios"])))
+    return len(filiais)
 
 
 # ───────────────────────── orçamento, alçada e negociações de exemplo ─────────────────────────
@@ -407,8 +435,17 @@ def main():
         sys.exit("ABORTADO: defina DEMO_USUARIOS_SENHA (vem do env da stack).")
     with _auth_conn() as c, c.cursor() as cur:
         cur.execute(NEG_DDL)          # tabelas do módulo + coluna gestor_compras (idempotente)
-        _upsert(cur, f"gestor@{DOMINIO}", "Gestor de Compras", senha, gestor=True)
-        print(f"  gestor@{DOMINIO} -> gestor de compras")
+        ag = _agendamento_ligado()
+        if ag:
+            from agendamento.store import DDL as AG_DDL
+            cur.execute(AG_DDL)
+        _upsert(cur, f"gestor@{DOMINIO}", "Gestor de Compras", senha, gestor=True,
+                areas=["compras", "agendamento"] if ag else None, gestor_receb=ag)
+        print(f"  gestor@{DOMINIO} -> gestor de compras" + (" e de recebimento" if ag else ""))
+        if ag:
+            _upsert(cur, f"recebimento@{DOMINIO}", "Portaria Recebimento", senha, areas=["agendamento"])
+            print(f"  recebimento@{DOMINIO} -> só o Agendamento (portaria)")
+            print(f"  locais de recebimento configurados: {_locais_recebimento(cur)}")
         for login, depto, codepto in SETORES:
             cod, nome = _comprador_do_setor(cur, codepto)
             if not cod:

@@ -287,6 +287,12 @@ if 'negociacao' in [m.strip() for m in os.getenv('MODULOS', 'comercial,compras')
     cur.execute(NEGOCIACAO_DDL)
     print("[OK] Tabelas neg_* criadas/atualizadas.")
 
+# ── Tabelas do módulo Agendamento (ag_*) — só onde ele está ligado ──
+if 'agendamento' in [m.strip() for m in os.getenv('MODULOS', 'comercial,compras').split(',')]:
+    from agendamento.store import DDL as AGENDAMENTO_DDL
+    cur.execute(AGENDAMENTO_DDL)
+    print("[OK] Tabelas ag_* criadas/atualizadas.")
+
 # Admin semeado. Email e senha são ENV porque a instância de DEMO não deve exibir o domínio do
 # cliente na tela de login nem carregar uma senha em texto num repo PÚBLICO. Defaults preservados
 # para não criar um segundo admin em produção, onde este usuário já existe e já trocou a senha.
