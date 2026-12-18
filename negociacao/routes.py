@@ -155,6 +155,11 @@ def api_contexto():
         "alcada": alc, "sem_limite": sem_limite,
         "alcada_padrao": store.config("alcada_padrao"),
         "modelo_orcamento": ER.modelo_orcamento(),
+        "filiais": [{"codfilial": str(f), "nome": _nome_filial(f)} for f in ER._filiais_estoque()],
+        "nomes_filial": {f: _nome_filial(f) for f in _todas_filiais()},
+        "capacidade": store.config("capacidade") or {},
+        "sem_recebimento": store.config("sem_recebimento", core.SEM_RECEBIMENTO_PADRAO),
+        "dias_semana": core.DIAS_SEMANA,
         "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
         "motivos_perda": core.MOTIVOS_PERDA,
     })
@@ -208,7 +213,10 @@ def api_fornecedor(codfornec):
     lead = next((l for l in ER._leadtime_res(ER._hoje()).get("fornecedores") or []
                  if l.get("codfornec") == codfornec), None)
     cc = int(EC._n(forn.get("CODCOMPRADOR"))) or None
+    prazo_cad = int(EC._n(forn.get("PRAZOENTREGA"))) or None
     return jsonify({
+        "prazo": core.prazo_fornecedor(lead, prazo_cad),
+        "filial_sugerida": _filial_do_ultimo_pedido(codfornec),
         "ok": True,
         "fornecedor": {"codfornec": codfornec, "fornecedor": (forn.get("FORNECEDOR") or "").strip(),
                        "codcomprador": cc, "comprador": _nome_comprador(cc),
@@ -216,6 +224,20 @@ def api_fornecedor(codfornec):
         "lead": {k: lead.get(k) for k in ("lead_real", "lead_todos", "confiavel", "n", "prazo_manual")} if lead else None,
         "itens": itens,
     })
+
+
+def _filial_do_ultimo_pedido(codfornec):
+    """Onde este fornecedor entregou por último (dentro da unidade) — o padrão do "Entregar em"."""
+    fil = [str(f) for f in ER._filiais_estoque()]
+    try:
+        cab = ER._pedidos_data(ER._filiais_estoque(), ER._hoje()).get("cab") or []
+    except Exception:                                              # noqa: BLE001
+        cab = []
+    meus = sorted((r for r in cab if int(core._f(r.get("CODFORNEC"))) == codfornec
+                   and str(r.get("CODFILIAL") or "").strip() in fil), key=lambda r: str(r.get("DTEMISSAO") or ""))
+    if meus:
+        return str(meus[-1].get("CODFILIAL")).strip()
+    return fil[0] if fil else None
 
 
 @bp.route("/api/orcamento")
@@ -300,7 +322,30 @@ def _dados(body, quem, forn_cad, codfornec):
         "verba_valor": round(verba, 2) if verba > 0 else None,
         "verba_motivo": (body.get("verba_motivo") or "").strip()[:200] or None,
         "verba_vencimento": body.get("verba_vencimento") or None,
+        "filial_entrega": _filial_valida(body.get("filial_entrega")),
     }
+
+
+def _todas_filiais():
+    """Filiais de estoque de TODAS as unidades configuradas (é onde o caminhão descarrega)."""
+    out = []
+    for u in ER.UNIDADES.values():
+        for f in u.get("estoque") or []:
+            if str(f) not in out:
+                out.append(str(f))
+    return out
+
+
+def _filial_valida(f):
+    f = str(f or "").strip()
+    if f in _todas_filiais():
+        return f
+    fil = ER._filiais_estoque()
+    return str(fil[0]) if len(fil) == 1 else None          # unidade de um lugar só: é ele
+
+
+def _nome_filial(f):
+    return ER.NOMES_FILIAL.get(str(f)) or f"Filial {f}"
 
 
 def _texto_motivos(motivos):
@@ -454,6 +499,22 @@ def api_config():
     if "alcada_padrao" in body:
         v = core._f(body.get("alcada_padrao"))
         store.config_set("alcada_padrao", round(v, 2) if v > 0 else None, q["id"])
+    if "capacidade" in body:
+        conhecidas = set(_todas_filiais())
+        cap = dict(store.config("capacidade") or {})
+        for f, n in (body.get("capacidade") or {}).items():
+            if str(f) not in conhecidas:
+                return _erro(f"Filial {f} não existe.")
+            n = int(core._f(n))
+            if n < 0 or n > 999:
+                return _erro("Capacidade entre 0 e 999 entregas por dia.")
+            cap[str(f)] = n or None
+        store.config_set("capacidade", cap, q["id"])
+    if "sem_recebimento" in body:
+        dias = sorted({int(core._f(d)) for d in body.get("sem_recebimento") or [] if 0 <= int(core._f(d)) <= 6})
+        if len(dias) == 7:
+            return _erro("Algum dia da semana precisa receber.")
+        store.config_set("sem_recebimento", dias, q["id"])
     return jsonify({"ok": True})
 
 
@@ -501,6 +562,10 @@ def api_painel():
     erp = _erp() if fech else None
     if erp is not None:
         precisa = sorted(precisa + _pendencias_conferencia(fech, _conferir(fech, erp, hoje)), key=lambda x: -x["valor"])
+    if q["papel"] == "gestor":                                    # dia lotado é decisão de quem vê a casa toda
+        ag = _agenda(hoje, erp=erp)
+        if ag:
+            precisa += core.dias_lotados(ag["agenda"], ER.NOMES_FILIAL, hoje)
     ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
     negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
                         desde=min(ini, hoje - timedelta(days=60)))
@@ -759,13 +824,10 @@ def _erp():
 def _conferir(negs, erp, hoje):
     """{neg_id: {'pedido': {...}, 'verba': {...}}} — pedido e verba de cada negociação fechada."""
     vinc = store.vinculos([n["id"] for n in negs])
-    da_plataforma = store.numped_da_plataforma([n["pedido_id"] for n in negs if n.get("pedido_id")])
+    casados = _casados(negs, erp, vinc)
     out = {}
     for n in negs:
-        vp = dict(vinc.get(n["id"], {}).get("pedido") or {"confirmado": None, "recusados": set()})
-        if not vp.get("confirmado") and n.get("pedido_id") in da_plataforma:
-            vp["confirmado"] = da_plataforma[n["pedido_id"]]        # o número voltou do ERP: é certeza
-        casado = core.casar_pedido(n, erp["cab"], erp["itens"], vp)
+        casado = casados[n["id"]]
         conf = None
         if casado:
             conf = core.conferir_pedido(n, erp["itens"].get(casado["numped"], []), casado["cab"].get("VLTOTAL"))
@@ -872,3 +934,90 @@ def api_vinculo(neg_id):
     store.acao(neg_id, q, "vinculo", neg["status"], neg["status"],
                f"{'Pedido' if tipo == 'pedido' else 'Verba'} nº {ref} do ERP {'confirmado' if estado == 'confirmado' else 'marcado como não sendo desta negociação'}.")
     return jsonify({"ok": True})
+
+
+# ───────────────────────── entregas × capacidade (fase 5) ─────────────────────────
+def _casados(negs, erp, vinc=None):
+    """{neg_id: pedido casado ou None}. O vínculo da pessoa vence; o número que voltou do ERP
+    para um pedido lançado pela plataforma é certeza."""
+    vinc = store.vinculos([n["id"] for n in negs]) if vinc is None else vinc
+    da_plataforma = store.numped_da_plataforma([n["pedido_id"] for n in negs if n.get("pedido_id")])
+    out = {}
+    for n in negs:
+        vp = dict(vinc.get(n["id"], {}).get("pedido") or {"confirmado": None, "recusados": set()})
+        if not vp.get("confirmado") and n.get("pedido_id") in da_plataforma:
+            vp["confirmado"] = da_plataforma[n["pedido_id"]]
+        out[n["id"]] = core.casar_pedido(n, erp["cab"], erp["itens"], vp)
+    return out
+
+
+def _agenda(hoje, erp=None, dias=14):
+    """Eventos + agenda das filiais da unidade. None se o ERP estiver fora: sem os pedidos em
+    aberto, a agenda mostraria dias vazios — e o comprador marcaria entrega num dia cheio."""
+    erp = erp or _erp()
+    if erp is None:
+        return None
+    fech = store.fechadas(hoje - timedelta(days=60))
+    casados = _casados(fech, erp)
+    sem_ped = [n for n in fech if not casados.get(n["id"])]
+    eventos, atrasados = core.entregas_previstas(
+        erp["cab"], ER._cadastro_fornecedores(), sem_ped, store.abertas(), hoje,
+        lambda r, f: EC.previsao_entrega(r, f))
+    fil = [str(f) for f in ER._filiais_estoque()]
+    eventos = [e for e in eventos if e["filial"] in fil]
+    atrasados = [e for e in atrasados if e["filial"] in fil]
+    cap = store.config("capacidade") or {}
+    sem = store.config("sem_recebimento", core.SEM_RECEBIMENTO_PADRAO)
+    return {"eventos": eventos, "atrasados": atrasados, "filiais": fil, "capacidade": cap, "sem_recebimento": sem,
+            "agenda": core.agenda(eventos, fil, cap, sem, hoje, dias)}
+
+
+def _evento_visivel(q, e):
+    """Comprador vê de quem é cada entrega (precisa saber por que o dia lotou), mas o VALOR só das dele."""
+    out = {k: e[k] for k in ("origem", "ref", "fornecedor", "estimada") if k in e}
+    if q["papel"] != "comprador" or e.get("codcomprador") == q["codcomprador"]:
+        out["valor"] = e.get("valor")
+    return out
+
+
+@bp.route("/api/entregas")
+def api_entregas():
+    q = _quem()
+    hoje = date.today()
+    dias = min(31, max(7, request.args.get("dias", default=14, type=int)))
+    ag = _agenda(hoje, dias=dias)
+    if ag is None:
+        return jsonify({"ok": True, "disponivel": False, "filiais": []})
+    por = {}
+    for e in ag["eventos"]:
+        por.setdefault((e["filial"], e["data"]), []).append(e)
+    filiais = []
+    for f in ag["filiais"]:
+        linha = []
+        for d in ag["agenda"][f]:
+            lista = sorted(por.get((f, d["data"]), []), key=lambda e: (e["origem"] != "pedido", e["fornecedor"] or ""))
+            linha.append({**d, "lista": [_evento_visivel(q, e) for e in lista]})
+        filiais.append({"codfilial": f, "nome": _nome_filial(f), "capacidade": ag["capacidade"].get(f), "dias": linha})
+    return jsonify({"ok": True, "disponivel": True, "filiais": filiais, "sem_recebimento": ag["sem_recebimento"],
+                    "atrasados": {"n": sum(1 for e in ag["atrasados"] if not e["esquecido"]),
+                                  "esquecidos": sum(1 for e in ag["atrasados"] if e["esquecido"]),
+                                  "lista": [{**_evento_visivel(q, e), "data": e["data"], "dias_atraso": e["dias_atraso"],
+                                             "filial": _nome_filial(e["filial"])}
+                                            for e in ag["atrasados"] if not e["esquecido"]][:15]}})
+
+
+@bp.route("/api/entregas/checar")
+def api_entregas_checar():
+    """A data escolhida no formulário cabe na filial? Responde com o próximo dia com vaga."""
+    _quem()
+    hoje = date.today()
+    filial = _filial_valida(request.args.get("filial"))
+    data = request.args.get("data")
+    if not filial or not data:
+        return jsonify({"ok": True, "disponivel": True, "resultado": {"ok": True}})
+    ag = _agenda(hoje, dias=1)
+    if ag is None:
+        return jsonify({"ok": True, "disponivel": False})
+    r = core.checar_dia(ag["eventos"], filial, data, request.args.get("codfornec", type=int), ag["capacidade"],
+                        ag["sem_recebimento"], hoje, excluir=request.args.get("excluir", type=int))
+    return jsonify({"ok": True, "disponivel": True, "filial": _nome_filial(filial), "resultado": r})

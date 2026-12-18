@@ -103,6 +103,9 @@ ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS valor_liberado NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia_pct NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS margem NUMERIC;
+-- fase 5: onde o caminhão descarrega (filial de estoque). A capacidade é por LUGAR físico, e a
+-- unidade "rede" tem mais de um.
+ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS filial_entrega VARCHAR(10);
 
 -- fase 4: o que a pessoa disse sobre o vínculo PROVÁVEL com o ERP (pedido ou verba).
 -- O casamento é calculado na hora; aqui fica só a decisão humana: "é este" ou "não é este".
@@ -214,7 +217,7 @@ from psycopg2.extras import Json, RealDictCursor  # noqa: E402
 
 _CAMPOS_NEG = ("unidade", "codfornec", "fornecedor", "codcomprador", "comprador", "tipo",
                "entrega_prevista", "prazo_resposta", "contrapartida", "obs", "verba_valor",
-               "verba_motivo", "verba_vencimento")
+               "verba_motivo", "verba_vencimento", "filial_entrega")
 _CAMPOS_ITEM = ("codprod", "descricao", "qt_un", "custo_un", "custo_ref", "preco_venda",
                 "qtunitcx", "perc_ipi", "perc_st")
 
@@ -324,7 +327,7 @@ def abertas():
     with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""
             SELECT n.id, n.codcomprador, n.comprador, n.codfornec, n.fornecedor, n.valor_nf, n.unidade,
-                   n.status, n.prazo_resposta, n.atualizado_em, n.valor_liberado,
+                   n.status, n.prazo_resposta, n.atualizado_em, n.valor_liberado, n.entrega_prevista, n.filial_entrega,
                    COALESCE((SELECT array_agg(codprod ORDER BY id) FROM neg_item WHERE negociacao_id = n.id), '{}') AS itens,
                    COALESCE((SELECT array_agg(descricao ORDER BY id) FROM neg_item WHERE negociacao_id = n.id), '{}') AS descricoes
               FROM neg_negociacao n

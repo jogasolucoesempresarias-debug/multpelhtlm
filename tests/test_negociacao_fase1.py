@@ -295,7 +295,9 @@ def test_observador_do_drawer_nao_entra_em_laco():
 def test_elemento_com_display_proprio_respeita_hidden():
     """`display:flex` numa classe anula o atributo `hidden` (o mesmo defeito do botão do chat do
     Compras): a caixa de motivo aparecia sem ninguém clicar."""
-    assert ".neg-perda[hidden] { display: none; }" in _CSS
+    assert ".neg-perda[hidden] { display: none; }" in _CSS.replace(".neg-rodape .btn[hidden], ", "")
+    # o botão "Salvar e pedir aval" some quando a negociação já vai ao gestor (achado no print, fase 5)
+    assert ".neg-rodape .btn[hidden], .neg-perda[hidden] { display: none; }" in _CSS
 
 
 def test_quantidade_vai_ao_servidor_em_unidades():

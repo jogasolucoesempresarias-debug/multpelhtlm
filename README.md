@@ -881,6 +881,24 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
   - Demo: o seed cria, para as fechadas, pedidos e verba com números ≥ 950000 (uma de cada
     história: sem pedido, aguardando, diferente, com produtos a mais conferida pelo IPI, igual).
   - Gate: `tests/test_negociacao_fase4.py`.
+- **Fase 5 (entregas × capacidade do recebimento e prazo real do fornecedor):**
+  - **Prazo**: o da aba Lead time (`lead_real`, só com histórico confiável) vence o cadastro; mostra
+    "costuma levar 10 dias; promete 6: atrasa 4" e sugere a data de entrega por ele (`core.prazo_fornecedor`).
+  - **Capacidade por FILIAL de estoque** (o lugar onde o caminhão descarrega; a unidade "rede" tem
+    mais de um), em entregas por dia, + dias da semana sem recebimento — no painel do gestor
+    (`neg_config` `capacidade` e `sem_recebimento`; padrão: domingo fechado, sem limite de entregas).
+    A negociação ganha **"Entregar em"** (`filial_entrega`; padrão = onde o fornecedor entregou por último).
+  - **O que ocupa o dia**: pedido do ERP em aberto na previsão do Compras (`EC.previsao_entrega`),
+    negociação fechada cujo pedido ainda não caiu no ERP e, à parte, negociação em aberto. **Um
+    fornecedor no dia = uma entrega** (mesmo caminhão). Pedido com previsão vencida vai para
+    "atrasados" (até 30 dias; mais que isso é contado à parte como provável pedido esquecido aberto).
+  - Formulário: ao escolher data/filial, `/negociacao/api/entregas/checar` avisa dia cheio ou sem
+    recebimento e oferece o próximo dia com vaga ("Usar"); a data sugerida pelo prazo já pula sozinha.
+  - Painel: faixa dos próximos 14 dias por filial (clique abre o dia), "dia lotado" no "precisa de
+    você" do gestor. Comprador vê de quem é cada entrega, mas o valor só das dele. ERP fora = indisponível.
+  - Demo: capacidade 3 por filial, domingo fechado, e 4 pedidos em aberto (nº ≥ 950100) num mesmo
+    dia para o painel mostrar o dia lotado.
+  - Gate: `tests/test_negociacao_fase5.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

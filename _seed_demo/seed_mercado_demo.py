@@ -139,6 +139,11 @@ _COMENT_GESTOR = ["Tenta mais 3% que eu libero.", "Ok, mas segura a entrega para
                   "Pode fechar, está dentro do que combinamos."]
 
 
+def _dia_util(d):
+    """Entrega de exemplo não cai no domingo (a demo não recebe aos domingos)."""
+    return d + timedelta(days=1) if d.weekday() == 6 else d
+
+
 def _produtos_do_comprador(cur, cod):
     """Produtos dos fornecedores do comprador, com custo e preço de venda dos últimos 90 dias."""
     cur.execute("""
@@ -223,7 +228,7 @@ def _negociacoes(cur, hoje, refazer=False):
                          criado_por, criado_em, atualizado_em, fechado_em)
                        VALUES ('todas',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (forn_cod, forn["fornecedor"], cod, nome, tipo, status, motivo,
-                     criado.date() + timedelta(days=lead), prazo,
+                     _dia_util(criado.date() + timedelta(days=lead)), prazo,
                      rng.choice(_CONTRA) if rng.random() < 0.5 else None,
                      verba, rng.choice(_VERBA) if verba else None,
                      (criado.date() + timedelta(days=21)) if verba else None,
@@ -326,6 +331,37 @@ def _erp_das_fechadas(cur, hoje):
     return n_ped, n_verba
 
 
+def _recebimento(cur, hoje):
+    """Capacidade de recebimento (fase 5), as filiais de entrega das negociações e UM dia lotado
+    para o painel mostrar. As filiais saem da base (as do pedido de compra), não cravadas."""
+    cur.execute("SELECT codfilial, count(*) FROM pcpedido WHERE numped < %s GROUP BY 1 ORDER BY 2 DESC", (ERP_BASE,))
+    filiais = [str(r[0]).strip() for r in cur.fetchall()]
+    if not filiais:
+        return 0
+    cur.execute("""INSERT INTO neg_config (chave, valor) VALUES ('capacidade', %s), ('sem_recebimento', '[6]')
+                   ON CONFLICT (chave) DO NOTHING""", (json.dumps({f: 3 for f in filiais}),))
+    # onde cada negociação descarrega: onde o fornecedor entregou por último
+    cur.execute("""UPDATE neg_negociacao n SET filial_entrega = COALESCE(
+                     (SELECT trim(p.codfilial::text) FROM pcpedido p WHERE p.codfornec = n.codfornec
+                       ORDER BY p.dtemissao DESC LIMIT 1), %s) WHERE n.filial_entrega IS NULL""", (filiais[0],))
+    # dia lotado: daqui a 3 dias (pulando domingo) na filial principal, 4 entregas para capacidade 3
+    dia = hoje + timedelta(days=3)
+    if dia.weekday() == 6:
+        dia += timedelta(days=1)
+    cur.execute("""SELECT f.codfornec, f.codcomprador, min(p.codprod) FROM pcfornec f JOIN pcprodut p ON p.codfornec = f.codfornec
+                    WHERE f.codcomprador IS NOT NULL GROUP BY 1, 2 ORDER BY 1 LIMIT 4""")
+    numped = ERP_BASE + 100
+    for cf, cc, cp in cur.fetchall():
+        numped += 1
+        cur.execute("""INSERT INTO pcpedido (numped, dtemissao, codfilial, codfornec, codcomprador, vltotal, vlentregue,
+                         dtvenc, dtentradaestoque, dtprevent) VALUES (%s,%s,%s,%s,%s,%s,0,%s,NULL,%s)""",
+                    (numped, hoje - timedelta(days=4), filiais[0], cf, cc, 4800.0 + 700 * (numped % 5),
+                     hoje + timedelta(days=24), dia))
+        cur.execute("""INSERT INTO pcitem (numped, codprod, qtpedida, qtentregue, periipi, vlipi, percst, vlst)
+                       VALUES (%s,%s,240,0,0,0,0,0)""", (numped, cp))
+    return numped - ERP_BASE - 100
+
+
 def _avancar(cur, hoje):
     """A demo anda sozinha (job diário): as negociações de exemplo envelhecem junto, senão em um
     mês o painel "deste mês" abriria vazio. Desloca TODAS as datas pela diferença desde a última
@@ -383,6 +419,7 @@ def main():
         print(f"  negociações de exemplo: {n}")
         if n:
             print("  pedidos e verbas no ERP das fechadas: %s pedido(s), %s verba(s)" % _erp_das_fechadas(cur, hoje))
+            print(f"  recebimento: capacidade por filial e {_recebimento(cur, hoje)} pedido(s) no dia lotado")
         c.commit()
 
 

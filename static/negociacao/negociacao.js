@@ -265,7 +265,7 @@
           <td class="r num">${it.preco_venda ? money(it.preco_venda) : '—'}</td></tr>`; }).join('')}
       </tbody></table></div>
       <div class="neg-det-grid">
-        <div><span class="muted">Entrega prevista</span><b>${dataBR(n.entrega_prevista)}</b></div>
+        <div><span class="muted">Entrega prevista</span><b>${dataBR(n.entrega_prevista)}${n.filial_entrega && NEG.ctx && NEG.ctx.nomes_filial ? ' · ' + esc(NEG.ctx.nomes_filial[n.filial_entrega] || 'filial ' + n.filial_entrega) : ''}</b></div>
         <div><span class="muted">Resposta do fornecedor até</span><b>${dataBR(n.prazo_resposta)}</b></div>
         <div><span class="muted">Verba do fornecedor</span><b>${n.verba_valor ? R0(n.verba_valor) + (n.verba_motivo ? ' · ' + esc(n.verba_motivo) : '') + (n.verba_vencimento ? ' · vence ' + dataBR(n.verba_vencimento) : '') : '—'}</b></div>
         <div><span class="muted">O fornecedor pede</span><b>${esc(n.contrapartida || '—')}</b></div>
@@ -379,7 +379,7 @@
     return {
       id: neg ? neg.id : null, codfornec: neg ? neg.codfornec : null, fornecedor: neg ? neg.fornecedor : '',
       codcomprador: neg ? neg.codcomprador : null, tipo: neg ? neg.tipo : 'regular',
-      entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', prazo: neg && neg.id ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
+      entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', filial: neg ? neg.filial_entrega || '' : '', dia: null, prazo: neg && neg.id ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
       verba: neg && neg.verba_valor ? neg.verba_valor : '', verbaMotivo: neg ? neg.verba_motivo || '' : '',
       verbaVenc: neg ? (neg.verba_vencimento || '').slice(0, 10) : '', contra: neg ? neg.contrapartida || '' : '', obs: neg ? neg.obs || '' : '',
       q: (neg && neg.itens || []).reduce((m, it) => (m[it.codprod] = { qt: +it.qt_un, custo: +it.custo_un }, m), {}),
@@ -430,9 +430,10 @@
       const j = await getJSON(`/negociacao/api/fornecedor/${F.codfornec}?${qs({ unidade: unidade() })}`);
       F.dados = j; F.fornecedor = j.fornecedor.fornecedor;
       if (!F.codcomprador) F.codcomprador = c.papel === 'comprador' ? c.codcomprador : j.fornecedor.codcomprador;
+      if (!F.filial) F.filial = j.filial_sugerida || ((c.filiais || [])[0] || {}).codfilial || '';
       if (!F.entrega) {
-        const lead = (j.lead && j.lead.confiavel && j.lead.lead_real) || j.fornecedor.prazo_cadastro || 7;
-        F.entrega = maisDias(Math.round(lead));
+        F.entrega = maisDias((j.prazo && j.prazo.dias) || 7);
+        F.entregaSugerida = true;              // a data veio do prazo real: se o dia estiver cheio, já vai para o livre
       }
       // ao editar: item que saiu da lista do fornecedor (fora de linha) continua na negociação
       (F.editItens || []).forEach(it => {
@@ -491,11 +492,12 @@
         <div class="neg-forn-linha">
           <div><span class="neg-lbl">Fornecedor</span><b>${esc(d.fornecedor.fornecedor)}</b>${F.id ? '' : ' <a href="#" id="nf-trocar" class="neg-mini">trocar</a>'}</div>
           <div><span class="neg-lbl">Comprador</span>${c.papel === 'gestor' ? `<select id="nf-comp" class="fb-control"></select>` : `<b>${esc(c.comprador_nome || '—')}</b>`}</div>
-          <div><span class="neg-lbl">Prazo de entrega</span><b>${lead && lead.lead_real ? `costuma levar ${dec(lead.lead_real, 0)} dias${lead.confiavel ? '' : ' (poucos pedidos)'}` : (d.fornecedor.prazo_cadastro ? `${d.fornecedor.prazo_cadastro} dias (cadastro)` : 'sem histórico')}</b></div>
+          <div><span class="neg-lbl">Prazo de entrega</span><b class="${d.prazo && d.prazo.atraso ? 'neg-ruim' : ''}">${esc(d.prazo ? d.prazo.texto : '—')}</b></div>
         </div>
         <div class="neg-campos">
           <div><span class="neg-lbl">Tipo</span><div class="chips">${Object.entries(c.tipos).map(([k, r]) => `<span class="chip ${F.tipo === k ? 'on' : ''}" data-tipo="${k}">${esc(r)}</span>`).join('')}</div></div>
           <label><span class="neg-lbl">Entrega prevista</span><input type="date" id="nf-entrega" value="${esc(F.entrega)}"></label>
+          ${(c.filiais || []).length > 1 ? `<label><span class="neg-lbl">Entregar em</span><select id="nf-filial" class="fb-control">${c.filiais.map(f => `<option value="${esc(f.codfilial)}" ${String(F.filial) === String(f.codfilial) ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}</select></label>` : ''}
           <label><span class="neg-lbl">Resposta do fornecedor até</span><input type="date" id="nf-prazo" value="${esc(F.prazo)}"></label>
         </div>
         <div class="neg-itens-barra">
@@ -535,7 +537,9 @@
     const tr = $('#nf-trocar'); if (tr) tr.onclick = e => { e.preventDefault(); F = { ...novoEstado(), sujo: false }; pintarForm(c); setTimeout(() => $('#nf-forn') && $('#nf-forn').focus(), 30); };
     corpo.querySelectorAll('[data-tipo]').forEach(x => x.onclick = () => { F.tipo = x.dataset.tipo; F.sujo = true; corpo.querySelectorAll('[data-tipo]').forEach(y => y.classList.toggle('on', y === x)); salvarRascunho(); });
     const liga = (id, k, cb) => { const el = $('#' + id); el.oninput = () => { F[k] = el.value; F.sujo = true; salvarRascunho(); if (cb) cb(); }; };
-    liga('nf-entrega', 'entrega', () => pintarMuda(c)); liga('nf-prazo', 'prazo'); liga('nf-verba', 'verba');
+    liga('nf-entrega', 'entrega', () => { F.entregaSugerida = false; F.entregaAntes = null; checarDia(c); }); liga('nf-prazo', 'prazo'); liga('nf-verba', 'verba');
+    const sf = $('#nf-filial'); if (sf) sf.onchange = () => { F.filial = sf.value; F.sujo = true; salvarRascunho(); checarDia(c); };
+    checarDia(c);
     liga('nf-verba-mot', 'verbaMotivo'); liga('nf-verba-venc', 'verbaVenc'); liga('nf-contra', 'contra'); liga('nf-obs', 'obs');
     $('#nf-filtro').oninput = e => { F.filtro = e.target.value; pintarLinhas(c); };
     $('#nf-sosug').onchange = e => { F.soSug = e.target.checked; pintarLinhas(c); };
@@ -545,6 +549,42 @@
     pintarLinhas(c);
     pintarMuda(c);
     const primeiro = corpo.querySelector('.nf-cx'); if (primeiro && !F.id) primeiro.focus();
+  }
+
+  /* O dia escolhido cabe no recebimento da filial? O servidor conta (mesma agenda do painel).
+     A data que o sistema sugeriu pelo prazo pula sozinha para o próximo dia com vaga; a que a pessoa
+     digitou, não — só avisa. */
+  let timerDia = null;
+  function checarDia(c) {
+    clearTimeout(timerDia);
+    timerDia = setTimeout(async () => {
+      if (!F || !F.entrega || !F.filial) { if (F) { F.dia = null; pintarMuda(c); } return; }
+      const pedido = F.entrega + '|' + F.filial;
+      let j;
+      try { j = await getJSON('/negociacao/api/entregas/checar?' + qs({ filial: F.filial, data: F.entrega, codfornec: F.codfornec, excluir: F.id, unidade: unidade() })); }
+      catch (e) { return; }
+      if (!F || F.entrega + '|' + F.filial !== pedido) return;          // a pessoa já mudou a data
+      const r = j.disponivel ? j.resultado : null;
+      if (r && !r.ok && r.proximo_livre && F.entregaSugerida) {
+        F.entregaAntes = { data: F.entrega, motivo: r.motivo };
+        F.entrega = r.proximo_livre; F.entregaSugerida = false;
+        const inp = $('#nf-entrega'); if (inp) inp.value = F.entrega;
+        return checarDia(c);
+      }
+      F.dia = r ? { ...r, filial: j.filial } : null;
+      pintarMuda(c);
+    }, 250);
+  }
+
+  function alertaDia(c) {
+    const r = F.dia, ant = F.entregaAntes;
+    const antes = ant && ant.data !== F.entrega ? `<div class="neg-alerta a-ok">Pelo prazo do fornecedor a entrega cairia em ${dataBR(ant.data)}, mas ${ant.motivo === 'lotado' ? 'o dia está cheio' : 'a loja não recebe nesse dia'}: sugerido ${dataBR(F.entrega)}.</div>` : '';
+    if (!r) return antes;
+    const usar = r.proximo_livre ? ` Próximo dia com vaga: <b>${r.proximo_dia_semana} ${dataBR(r.proximo_livre)}</b> <button class="btn sm" id="nf-usar-dia">Usar</button>` : '';
+    if (r.motivo === 'sem_recebimento') return antes + `<div class="neg-alerta a-ruim"><b>${esc(r.filial)} não recebe ${r.dia_semana === 'sáb' || r.dia_semana === 'dom' ? 'no ' + r.dia_semana : 'na ' + r.dia_semana}.</b>${usar}</div>`;
+    if (r.motivo === 'lotado') return antes + `<div class="neg-alerta a-ruim"><b>Dia cheio em ${esc(r.filial)}:</b> ${r.entregas} entregas já previstas para ${r.dia_semana} ${dataBR(F.entrega)}, capacidade ${r.capacidade} por dia.${usar}</div>`;
+    if (r.ja_vem) return antes + `<div class="neg-alerta a-ok">Este fornecedor já entrega em ${esc(r.filial)} nesse dia: vem no mesmo caminhão.</div>`;
+    return antes + (r.capacidade ? `<div class="muted neg-mini">${esc(r.filial)}: ${r.entregas} de ${r.capacidade} entregas previstas para ${r.dia_semana} ${dataBR(F.entrega)}.</div>` : '');
   }
 
   function ligarBuscaFornecedor(c) {
@@ -662,7 +702,7 @@
     const meus = new Set(itens.map(i => i.codprod));
     const confl = NEG.lista.filter(n => ABERTOS.includes(n.status) && n.id !== F.id && (n.codprods || []).some(cp => meus.has(cp)));
     // entrega antes do prazo que o fornecedor costuma levar
-    const lead = F.dados.lead && F.dados.lead.lead_real;
+    const lead = F.dados.prazo && F.dados.prazo.fonte === 'historico' ? F.dados.prazo.dias : null;
     const diasAte = F.entrega ? Math.round((new Date(F.entrega + 'T12:00') - new Date(hojeISO() + 'T12:00')) / 864e5) : null;
     const excesso = itens.map(i => [i, F.dados.itens.find(p => p.codprod === i.codprod)]).filter(([i, p]) => p && (coberturaDepois(p, i.qt_un) || 0) > 120);
     const livreDepois = o && o.livre != null ? o.livre - v.nf : null;
@@ -682,7 +722,10 @@
         : (itens.length ? `<div class="neg-alerta a-ok">${c.papel === 'gestor' ? 'Dentro do orçamento e da alçada do comprador.' : 'Dentro da sua alçada e do orçamento: você fecha sozinho.'}</div>` : '')}
       ${confl.map(n => `<div class="neg-alerta a-ruim"><b>Produto já em negociação</b> com ${esc(n.fornecedor)} (${esc(n.comprador || '—')}, ${R0(n.valor_nf)}). Fechar as duas pode dobrar a compra.</div>`).join('')}
       ${excesso.length ? `<div class="neg-alerta">${excesso.length === 1 ? '1 produto fica' : excesso.length + ' produtos ficam'} com mais de 4 meses de estoque: ${excesso.slice(0, 3).map(([i]) => esc((i.descricao || '').split(' ').slice(0, 3).join(' '))).join(', ')}${excesso.length > 3 ? '…' : ''}.</div>` : ''}
-      ${lead && diasAte != null && diasAte < lead ? `<div class="neg-alerta">A entrega pedida é em ${diasAte} dias, mas este fornecedor costuma levar ${dec(lead, 0)}.</div>` : ''}`;
+      ${lead && diasAte != null && diasAte < lead ? `<div class="neg-alerta">A entrega pedida é em ${diasAte} dias, mas este fornecedor costuma levar ${dec(lead, 0)}.</div>` : ''}
+      ${alertaDia(c)}`;
+    const ud = $('#nf-usar-dia');
+    if (ud) ud.onclick = () => { F.entrega = F.dia.proximo_livre; F.entregaAntes = null; F.sujo = true; $('#nf-entrega').value = F.entrega; salvarRascunho(); checarDia(c); };
     const bs = $('#nf-salvar'); if (bs) bs.textContent = motivos.length && c.papel !== 'gestor' ? 'Salvar e enviar ao gestor' : 'Salvar';
     const ba = $('#nf-salvar-aval'); if (ba) ba.hidden = !!motivos.length;
   }
@@ -694,7 +737,7 @@
     if (semCusto) { toast('Falta o custo de ' + (semCusto.descricao || semCusto.codprod) + '.', true); return; }
     const body = {
       unidade: unidade(), codfornec: F.codfornec, codcomprador: F.codcomprador, tipo: F.tipo,
-      entrega_prevista: F.entrega || null, prazo_resposta: F.prazo || null, contrapartida: F.contra, obs: F.obs,
+      entrega_prevista: F.entrega || null, filial_entrega: F.filial || null, prazo_resposta: F.prazo || null, contrapartida: F.contra, obs: F.obs,
       verba_valor: F.verba || null, verba_motivo: F.verbaMotivo, verba_vencimento: F.verbaVenc || null,
       itens, pedir_aval: !!pedirAval,
     };
@@ -775,13 +818,14 @@
       <div class="neg-duas">
         <div class="panel"><h3>${gestor ? 'Precisa de você' : 'Precisa de atenção'} <span class="muted">${p.precisa.length || ''}</span></h3>
           ${p.precisa.length ? `<div class="neg-precisa">${p.precisa.map((x, i) => `<div class="neg-pr t-${x.tipo}" data-i="${i}" tabindex="0">
-              <div><b>${esc(x.titulo)}</b><div class="neg-sub">${esc(x.texto)}</div></div><b class="num">${R0(x.valor)}</b></div>`).join('')}</div>`
+              <div><b>${esc(x.titulo)}</b><div class="neg-sub">${esc(x.texto)}</div></div><b class="num">${x.tipo === 'dia_lotado' ? '' : R0(x.valor)}</b></div>`).join('')}</div>`
             : '<div class="muted neg-mini">Nada parado: nenhuma decisão pendente.</div>'}</div>
         ${comprador ? listaCurta('Liberadas para fechar', NEG.lista.filter(n => n.status === 'liberada'), 'Nenhuma liberada esperando você.')
           : `<div class="panel"><h3>Por comprador</h3>${p.compradores.map(x => `<div class="neg-comp-l">
               <div><b>${esc(x.comprador)}</b><div class="neg-sub">${int(x.n_abertas)} em andamento${x.n_gestor ? ` · <span class="neg-ruim">${x.n_gestor} esperando você</span>` : ''}</div></div>
               ${barraOrc(x.orcamento, true)}<div class="r">${livreTxt(x.orcamento)}</div></div>`).join('')}</div>`}
       </div>
+      <div class="panel" id="neg-entregas">${LOADER}</div>
       <div class="panel"><h3>O que ${comprador ? 'você negociou' : 'o time negociou'} <span class="chips neg-chips">${PERIODOS.map(([k, rr]) => `<span class="chip ${NEG.periodo === k ? 'on' : ''}" data-per="${k}">${rr}</span>`).join('')}</span></h3>
         <div class="kpi-grid">
           ${kpiSimples('Negociações registradas', int(r.registradas.n), null, R0(r.registradas.valor) + ' com impostos')}
@@ -805,13 +849,69 @@
     el.querySelectorAll('.neg-pr').forEach(x => {
       const it = p.precisa[+x.dataset.i];
       const ir = () => {
-        if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
+        if (it.tipo === 'dia_lotado') { NEG.diaSel = { filial: it.filial, data: it.data }; pintarEntregas(c, gestor); const pe = $('#neg-entregas'); if (pe) pe.scrollIntoView({ behavior: 'smooth' }); }
+        else if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
         else abrirDetalhe(it.id);
       };
       x.onclick = ir; x.onkeydown = e => { if (e.key === 'Enter') ir(); };
     });
     ligarCurtas(el);
     if (gestor) ligarCompradores(p);
+    pintarEntregas(c, gestor);
+  }
+
+  // ───── entregas dos próximos 14 dias × capacidade do recebimento (fase 5) ─────
+  const ORIGEM = { pedido: 'pedido', fechada: 'fechada, sem pedido no ERP', negociacao: 'em negociação' };
+  async function pintarEntregas(c, gestor) {
+    const box = $('#neg-entregas'); if (!box) return;
+    let j;
+    try { j = NEG.entregas || await getJSON('/negociacao/api/entregas?' + qs({ unidade: unidade() })); }
+    catch (e) { box.innerHTML = `<h3>Entregas previstas</h3><div class="muted neg-mini">${esc(e.message)}</div>`; return; }
+    NEG.entregas = j; setTimeout(() => { NEG.entregas = null; }, 60000);
+    if (!j.disponivel) { box.innerHTML = '<h3>Entregas previstas</h3><div class="muted neg-mini">Indisponível agora: sem os pedidos em aberto do ERP a agenda mentiria.</div>'; return; }
+    const sel = NEG.diaSel && j.filiais.some(f => f.codfilial === NEG.diaSel.filial) ? NEG.diaSel : null;
+    const cor = d => d.sem_recebimento ? 'e-fechado' : d.lotado ? 'e-lotado' : d.cheio ? 'e-cheio' : d.entregas ? 'e-ok' : 'e-vazio';
+    const linhas = j.filiais.map(f => `<div class="neg-ent-l"><div class="neg-ent-nome"><b>${esc(f.nome)}</b><div class="neg-sub">${f.capacidade ? f.capacidade + ' entregas/dia' : 'sem limite definido'}</div></div>
+      <div class="neg-ent-dias">${f.dias.map(d => `<button class="neg-ent-d ${cor(d)} ${sel && sel.filial === f.codfilial && sel.data === d.data ? 'sel' : ''}" data-f="${esc(f.codfilial)}" data-d="${d.data}"
+          title="${d.dia_semana} ${dataBR(d.data)}: ${d.sem_recebimento ? 'não recebe' : d.entregas + ' entregas' + (f.capacidade ? ', capacidade ' + f.capacidade : '') + (d.em_negociacao ? ' (' + d.em_negociacao + ' em negociação)' : '')}">
+          <span class="neg-ent-ds">${d.dia_semana}</span><span class="neg-ent-dd">${d.data.slice(8, 10)}</span><b>${d.sem_recebimento ? '–' : d.entregas}</b></button>`).join('')}</div></div>`).join('');
+    let det = '';
+    if (sel) {
+      const f = j.filiais.find(x => x.codfilial === sel.filial), d = f && f.dias.find(x => x.data === sel.data);
+      if (d) det = `<div class="neg-ent-det"><div class="d-sec">${esc(f.nome)} · ${d.dia_semana} ${dataBR(d.data)} · ${d.entregas} ${d.entregas === 1 ? 'entrega' : 'entregas'}${f.capacidade ? ', capacidade ' + f.capacidade : ''}${d.lotado ? ' · acima da capacidade' : ''}</div>
+        ${d.lista.length ? `<table class="neg-tab-res"><tbody>${d.lista.map(e => `<tr ${e.origem !== 'pedido' ? `class="neg-linha" data-id="${e.ref}" tabindex="0"` : ''}><td>${esc(e.fornecedor || '—')}</td>
+          <td class="muted">${e.origem === 'pedido' ? 'pedido nº ' + e.ref + (e.estimada ? ' · data estimada pelo prazo' : '') : 'negociação nº ' + e.ref + ' · ' + ORIGEM[e.origem]}</td>
+          <td class="r num">${e.valor != null ? R0(e.valor) : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhuma entrega prevista.</div>'}</div>`;
+    }
+    const at = j.atrasados;
+    box.innerHTML = `<h3>Entregas previstas nos próximos 14 dias <span class="muted neg-mini">pedidos em aberto no ERP + fechadas sem pedido + em negociação · um fornecedor no dia = 1 entrega</span></h3>
+      <div class="neg-ent">${linhas}</div>
+      <div class="neg-leg neg-ent-leg"><span><i class="e-ok"></i>com vaga</span><span><i class="e-cheio"></i>no limite</span><span><i class="e-lotado"></i>acima da capacidade</span><span><i class="e-fechado"></i>não recebe</span>
+        ${at.n ? `<span class="neg-ruim">${at.n} ${at.n === 1 ? 'pedido atrasado' : 'pedidos atrasados'} até 30 dias (sem dia: pode chegar a qualquer hora)</span>` : ''}
+        ${at.esquecidos ? `<span class="muted" title="Previsão vencida há mais de 30 dias: quase sempre pedido que ficou aberto no ERP sem ter sido cancelado">${at.esquecidos} em aberto no ERP há mais de 30 dias da previsão: conferir se ainda valem</span>` : ''}</div>
+      ${det}
+      ${gestor ? capacidadeEditavel(c, j) : ''}`;
+    box.querySelectorAll('.neg-ent-d').forEach(b => b.onclick = () => {
+      NEG.diaSel = sel && sel.filial === b.dataset.f && sel.data === b.dataset.d ? null : { filial: b.dataset.f, data: b.dataset.d };
+      pintarEntregas(c, gestor);
+    });
+    box.querySelectorAll('.neg-ent-det .neg-linha').forEach(tr => tr.onclick = () => abrirDetalhe(+tr.dataset.id));
+    const ok = $('#neg-cap-ok');
+    if (ok) ok.onclick = async () => {
+      const cap = {}; box.querySelectorAll('.neg-cap').forEach(i => { cap[i.dataset.f] = i.value || 0; });
+      const sem = [...box.querySelectorAll('.neg-sem-rec.on')].map(x => +x.dataset.d);
+      try { await enviar('/negociacao/api/config', { capacidade: cap, sem_recebimento: sem }, 'PUT'); NEG.ctx = null; NEG.entregas = null; toast('Recebimento salvo ✓'); renderPainel(); }
+      catch (e) { toast(e.message, true); }
+    };
+    box.querySelectorAll('.neg-sem-rec').forEach(x => x.onclick = () => x.classList.toggle('on'));
+  }
+
+  function capacidadeEditavel(c, j) {
+    const sem = new Set(j.sem_recebimento || []);
+    return `<div class="neg-padrao neg-cap-box"><span>Recebimento:</span>
+      ${j.filiais.map(f => `<label class="neg-cap-l">${esc(f.nome)} <input type="number" min="0" max="999" step="1" class="neg-cap" data-f="${esc(f.codfilial)}" value="${f.capacidade || ''}" placeholder="sem limite"> por dia</label>`).join('')}
+      <span class="muted">não recebe:</span><span class="chips">${(c.dias_semana || []).map((d, i) => `<span class="chip neg-sem-rec ${sem.has(i) ? 'on' : ''}" data-d="${i}">${d}</span>`).join('')}</span>
+      <button class="btn sm" id="neg-cap-ok">Salvar</button></div>`;
   }
 
   function compradoresEditaveis(p) {

@@ -598,3 +598,156 @@ def pedidos_sem_negociacao(cab, numpeds_casados, cods_comprador, ini, comp_por_c
                     "comprador": comp_por_cod.get(cc), "valor": round(_f(r.get("VLTOTAL")), 2)})
     out.sort(key=lambda x: -x["valor"])
     return out
+
+
+# ═════════════════════════ entregas × capacidade e prazo do fornecedor (fase 5) ═════════════════════════
+# A capacidade é do LUGAR que recebe (filial de estoque), em ENTREGAS por dia: vários pedidos do mesmo
+# fornecedor no mesmo dia chegam no mesmo caminhão e contam UMA vez. O que ocupa o dia:
+#   · pedido do ERP em aberto, na data prevista da MESMA regra do Compras (`EC.previsao_entrega`);
+#   · negociação FECHADA cujo pedido ainda não apareceu no ERP (é compra certa, só não lançada);
+#   · negociação em aberto com data de entrega — mostrada à parte ("em negociação"), porque pode não fechar.
+# Pedido em aberto com a previsão vencida não tem dia: vai para "atrasados" (pode chegar a qualquer hora).
+# Vencido há mais de `ATRASO_MAX` dias quase sempre é pedido esquecido aberto no ERP: conta à parte,
+# senão o número vira ruído (na base de teste eram 200).
+ATRASO_MAX = 30
+DIAS_SEMANA = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"]
+SEM_RECEBIMENTO_PADRAO = [6]                     # domingo
+
+
+def prazo_fornecedor(lead, prazo_cadastro, padrao=7):
+    """Em quantos dias este fornecedor entrega DE VERDADE, e quanto atrasa contra o que promete.
+
+    `lead` = linha da aba Lead time (`lead_real` só dos pedidos que não entraram no mesmo dia, e
+    `confiavel` com amostra suficiente). Sem histórico confiável, vale o cadastro; sem cadastro, o padrão."""
+    lead = lead or {}
+    real, prom = _f(lead.get("lead_real")) or None, (_f(lead.get("prazo_manual")) or _f(prazo_cadastro)) or None
+    if real and lead.get("confiavel"):
+        atraso = round(real - prom) if prom and real - prom >= 1 else 0
+        txt = f"costuma levar {real:.0f} dias ({int(_f(lead.get('n')))} pedidos)"
+        if atraso:
+            txt += f"; promete {prom:.0f}: atrasa {atraso}"
+        return {"dias": int(round(real)), "fonte": "historico", "atraso": atraso, "texto": txt}
+    if prom:
+        return {"dias": int(prom), "fonte": "cadastro", "atraso": 0,
+                "texto": f"{prom:.0f} dias pelo cadastro" + (" (poucos pedidos para medir)" if real else " (sem histórico)")}
+    return {"dias": padrao, "fonte": "padrao", "atraso": 0, "texto": f"sem prazo conhecido: {padrao} dias"}
+
+
+def _aberto(r):
+    if "_itens_em_aberto" in r:
+        return bool(r["_itens_em_aberto"])
+    return not r.get("DTENTRADAESTOQUE") and _f(r.get("VLENTREGUE")) < _f(r.get("VLTOTAL")) - 0.01
+
+
+def entregas_previstas(cab, forn_map, fechadas_sem_pedido, abertas, hoje, previsao):
+    """→ (eventos com dia, atrasados). Cada evento: {data, filial, codfornec, fornecedor, origem, ref,
+    valor, codcomprador}. `previsao(row, forn)` é a do Compras (injetada: este módulo é puro)."""
+    eventos, atrasados = [], []
+    for r in cab:
+        if not _aberto(r):
+            continue
+        cf = _n(r.get("CODFORNEC"))
+        forn = (forn_map or {}).get(cf) or {}
+        dt, estimada = previsao(r, forn)
+        ev = {"filial": str(r.get("CODFILIAL") or "").strip(), "codfornec": cf, "origem": "pedido",
+              "fornecedor": (forn.get("FORNECEDOR") or str(cf)).strip(), "ref": _n(r.get("NUMPED")),
+              "valor": round(_f(r.get("VLTOTAL")) - _f(r.get("VLENTREGUE")), 2), "estimada": bool(estimada),
+              "codcomprador": _n(r.get("CODCOMPRADOR")) or None}
+        if not dt:
+            continue
+        if dt < hoje:
+            atrasados.append({**ev, "data": dt.isoformat(), "dias_atraso": (hoje - dt).days,
+                              "esquecido": (hoje - dt).days > ATRASO_MAX})
+        else:
+            eventos.append({**ev, "data": dt.isoformat()})
+    for origem, negs in (("fechada", fechadas_sem_pedido), ("negociacao", abertas)):
+        for n in negs:
+            dt = _dia(n.get("entrega_prevista"))
+            if not dt or dt < hoje or not n.get("filial_entrega"):
+                continue
+            eventos.append({"data": dt.isoformat(), "filial": str(n["filial_entrega"]), "codfornec": _n(n.get("codfornec")),
+                            "fornecedor": n.get("fornecedor"), "origem": origem, "ref": n["id"],
+                            "valor": _f(n.get("valor_nf")), "estimada": False, "codcomprador": n.get("codcomprador")})
+    atrasados.sort(key=lambda x: -x["dias_atraso"])
+    return eventos, atrasados
+
+
+def _ocupacao(evs):
+    """Entregas do dia = fornecedores distintos; "certas" se ao menos um evento do fornecedor é pedido/fechada."""
+    por_forn = {}
+    for e in evs:
+        por_forn.setdefault(e["codfornec"], set()).add(e["origem"])
+    certas = sum(1 for o in por_forn.values() if o & {"pedido", "fechada"})
+    return {"entregas": len(por_forn), "certas": certas, "em_negociacao": len(por_forn) - certas}
+
+
+def agenda(eventos, filiais, capacidade, sem_recebimento, hoje, dias=14):
+    """{filial: [{data, dia_semana, entregas, certas, em_negociacao, capacidade, lotado, sem_recebimento}]}.
+    Capacidade ausente ou 0 = sem limite (nunca lota)."""
+    capacidade, fechado = capacidade or {}, set(sem_recebimento if sem_recebimento is not None else SEM_RECEBIMENTO_PADRAO)
+    por = {}
+    for e in eventos:
+        por.setdefault((e["filial"], e["data"]), []).append(e)
+    out = {}
+    for f in filiais:
+        cap = _n(capacidade.get(str(f)))
+        linha = []
+        for i in range(dias):
+            d = hoje + timedelta(days=i)
+            oc = _ocupacao(por.get((str(f), d.isoformat()), []))
+            linha.append({"data": d.isoformat(), "dia_semana": DIAS_SEMANA[d.weekday()], **oc,
+                          "capacidade": cap or None, "lotado": bool(cap) and oc["entregas"] > cap,
+                          "cheio": bool(cap) and oc["entregas"] >= cap, "sem_recebimento": d.weekday() in fechado})
+        out[str(f)] = linha
+    return out
+
+
+def checar_dia(eventos, filial, data, codfornec, capacidade, sem_recebimento, hoje, excluir=None, busca=30):
+    """A data escolhida no formulário cabe? → {ok, motivo, entregas, capacidade, ja_vem, proximo_livre}.
+
+    `ja_vem`: o fornecedor já tem entrega nesse dia e lugar — vem no mesmo caminhão, não ocupa vaga.
+    `excluir`: a própria negociação (ao editar) não conta contra ela mesma."""
+    filial, codfornec = str(filial), _n(codfornec)
+    cap = _n((capacidade or {}).get(filial))
+    fechado = set(sem_recebimento if sem_recebimento is not None else SEM_RECEBIMENTO_PADRAO)
+    evs = [e for e in eventos if e["filial"] == filial and not (excluir and e["origem"] != "pedido" and e["ref"] == excluir)]
+
+    def situacao(d):
+        do_dia = [e for e in evs if e["data"] == d.isoformat()]
+        ja = any(e["codfornec"] == codfornec for e in do_dia)
+        n = len({e["codfornec"] for e in do_dia})
+        if d.weekday() in fechado:
+            return "sem_recebimento", n, ja
+        if cap and not ja and n >= cap:
+            return "lotado", n, ja
+        return None, n, ja
+
+    d = _dia(data)
+    if not d:
+        return {"ok": True}
+    motivo, n, ja = situacao(d)
+    out = {"ok": motivo is None, "motivo": motivo, "entregas": n, "capacidade": cap or None, "ja_vem": ja,
+           "dia_semana": DIAS_SEMANA[d.weekday()]}
+    if motivo:
+        x = max(d, hoje)
+        for _ in range(busca):
+            x += timedelta(days=1)
+            if situacao(x)[0] is None:
+                out["proximo_livre"] = x.isoformat()
+                out["proximo_dia_semana"] = DIAS_SEMANA[x.weekday()]
+                break
+    return out
+
+
+def dias_lotados(ag, nomes, hoje, dias=7):
+    """Pendências do painel: dia (nos próximos `dias`) com mais entregas que a capacidade."""
+    out = []
+    for f, linha in ag.items():
+        for d in linha[:dias]:
+            if d["lotado"] and not d["sem_recebimento"]:
+                out.append({"tipo": "dia_lotado", "filial": f, "data": d["data"], "valor": 0,
+                            "titulo": f"{nomes.get(f) or 'Filial ' + f}: {d['entregas']} entregas em {d['dia_semana']} "
+                                      f"{_dia(d['data']).strftime('%d/%m')}",
+                            "texto": f"a capacidade é {d['capacidade']} por dia"
+                                     + (f"; {d['em_negociacao']} ainda em negociação — dá para mudar a data" if d["em_negociacao"] else "")})
+    return out
