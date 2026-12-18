@@ -496,6 +496,11 @@ def api_painel():
             motivos[a["id"]] = _avaliar(a["codcomprador"], float(a.get("valor_nf") or 0), excluir=a["id"],
                                         abertas=abertas, geral=geral, alcadas=alcadas, padrao=padrao)[0]
     precisa = core.precisa_de_voce(ab, motivos, orc_por_cod, hoje)
+    # fechadas que deram problema no ERP (pedido diferente, sem pedido, verba não lançada)
+    fech = store.fechadas(hoje - timedelta(days=60), q["codcomprador"] if q["papel"] == "comprador" else None)
+    erp = _erp() if fech else None
+    if erp is not None:
+        precisa = sorted(precisa + _pendencias_conferencia(fech, _conferir(fech, erp, hoje)), key=lambda x: -x["valor"])
     ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
     negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
                         desde=min(ini, hoje - timedelta(days=60)))
@@ -731,4 +736,139 @@ def api_cotacao_encerrar(cid):
     if erro:
         return erro
     store.cotacao_encerrar(cid)
+    return jsonify({"ok": True})
+
+
+# ───────────────────────── conferência com o ERP (fase 4) ─────────────────────────
+def _erp():
+    """Pedidos (180 dias) e verbas do ERP — as MESMAS funções, com cache, das abas Orçamento e
+    Verbas. `None` se o ERP/BI estiver fora: aí a tela diz "conferência indisponível" em vez de
+    marcar tudo como "sem pedido" (falso alarme)."""
+    try:
+        pdata = ER._pedidos_data(ER._filiais_estoque(), ER._hoje())
+        itens = {}
+        for i in pdata.get("itens") or []:
+            itens.setdefault(int(core._f(i.get("NUMPED"))), []).append(i)
+        verbas = ER._verbas_raw(ER._hoje()).get("verbas") or []
+        return {"cab": pdata.get("cab") or [], "itens": itens, "verbas": verbas}
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] ERP indisponível para a conferência ({e}).")
+        return None
+
+
+def _conferir(negs, erp, hoje):
+    """{neg_id: {'pedido': {...}, 'verba': {...}}} — pedido e verba de cada negociação fechada."""
+    vinc = store.vinculos([n["id"] for n in negs])
+    da_plataforma = store.numped_da_plataforma([n["pedido_id"] for n in negs if n.get("pedido_id")])
+    out = {}
+    for n in negs:
+        vp = dict(vinc.get(n["id"], {}).get("pedido") or {"confirmado": None, "recusados": set()})
+        if not vp.get("confirmado") and n.get("pedido_id") in da_plataforma:
+            vp["confirmado"] = da_plataforma[n["pedido_id"]]        # o número voltou do ERP: é certeza
+        casado = core.casar_pedido(n, erp["cab"], erp["itens"], vp)
+        conf = None
+        if casado:
+            conf = core.conferir_pedido(n, erp["itens"].get(casado["numped"], []), casado["cab"].get("VLTOTAL"))
+        ped = {"situacao": core.situacao_pedido(n, casado, conf, hoje)}
+        if casado:
+            ped.update({"numped": casado["numped"], "estado": casado["estado"],
+                        "data": casado["cab"].get("DTEMISSAO"), "valor": round(core._f(casado["cab"].get("VLTOTAL")), 2),
+                        **conf})
+        verba = core.casar_verba(n, erp["verbas"], hoje, vinc.get(n["id"], {}).get("verba"))
+        out[n["id"]] = {"pedido": ped, "verba": verba}
+    return out
+
+
+def _pendencias_conferencia(negs, conf):
+    """O que da conferência entra no "precisa de você" do painel, com o valor em jogo."""
+    out = []
+    for n in negs:
+        c = conf.get(n["id"])
+        if not c:
+            continue
+        p, v = c["pedido"], c["verba"]
+        if p["situacao"] == "divergente":
+            out.append({"tipo": "pedido_divergente", "id": n["id"], "valor": p.get("impacto") or core._f(n.get("valor_nf")),
+                        "titulo": f"Pedido {p['numped']} diferente do negociado",
+                        "texto": f"{n['fornecedor']} · {n.get('comprador') or '—'} · " + "; ".join(d["texto"] for d in p["divergencias"][:2])})
+        elif p["situacao"] == "sem_pedido":
+            out.append({"tipo": "sem_pedido", "id": n["id"], "valor": core._f(n.get("valor_nf")),
+                        "titulo": f"{n['fornecedor']}: fechada e sem pedido no ERP",
+                        "texto": f"{n.get('comprador') or '—'} · fechada em {core._dia(n.get('fechado_em')).strftime('%d/%m')}"})
+        if v.get("estado") == "vencida":
+            out.append({"tipo": "verba_vencida", "id": n["id"], "valor": core._f(n.get("verba_valor")),
+                        "titulo": f"Verba de {n['fornecedor']} não lançada",
+                        "texto": f"{n.get('comprador') or '—'} · prometida para {core._dia(v.get('vencimento')).strftime('%d/%m') if v.get('vencimento') else '—'}"})
+    return out
+
+
+@bp.route("/api/conferencia")
+def api_conferencia():
+    """Negociações fechadas × o que aconteceu no ERP (pedido e verba), + os pedidos do ERP feitos
+    sem negociação registrada. Comprador vê só as dele."""
+    q = _quem()
+    hoje = date.today()
+    dias = min(180, max(7, request.args.get("dias", default=60, type=int)))
+    negs = store.fechadas(hoje - timedelta(days=dias), q["codcomprador"] if q["papel"] == "comprador" else None)
+    erp = _erp()
+    if erp is None:
+        return jsonify({"ok": True, "disponivel": False, "negociacoes": [], "resumo": {}})
+    conf = _conferir(negs, erp, hoje)
+    linhas = [{"id": n["id"], "fornecedor": n["fornecedor"], "comprador": n.get("comprador"), "fechado_em": n.get("fechado_em"),
+               "valor_nf": n.get("valor_nf"), "verba_valor": n.get("verba_valor"), "n_itens": len(n.get("itens") or []),
+               **conf[n["id"]]} for n in negs]
+    casados = {c["pedido"].get("numped") for c in conf.values() if c["pedido"].get("numped")}
+    comp = ER._compradores_map()
+    escopo = {q["codcomprador"]} if q["papel"] == "comprador" else None
+    sem_neg = core.pedidos_sem_negociacao(erp["cab"], casados, escopo, hoje - timedelta(days=30), comp)
+    forn = ER._cadastro_fornecedores()
+    for p in sem_neg:
+        p["fornecedor"] = ((forn.get(p["codfornec"]) or {}).get("FORNECEDOR") or str(p["codfornec"])).strip()
+    sit = lambda s: [l for l in linhas if l["pedido"]["situacao"] == s]          # noqa: E731
+    return jsonify({
+        "ok": True, "disponivel": True, "dias": dias, "negociacoes": linhas,
+        "resumo": {
+            "fechadas": len(linhas),
+            "conferidas": len(sit("confirmado")) + len(sit("provavel")),
+            "divergentes": len(sit("divergente")),
+            "impacto": round(sum(core._f(l["pedido"].get("impacto")) for l in sit("divergente")), 2),
+            "sem_pedido": len(sit("sem_pedido")), "aguardando": len(sit("aguardando")),
+            "verba_vencida": round(sum(core._f(l["verba_valor"]) for l in linhas if l["verba"].get("estado") == "vencida"), 2),
+            "verba_lancada": round(sum(core._f(l["verba"].get("valor")) for l in linhas if l["verba"].get("estado") == "lancada"), 2),
+        },
+        "sem_negociacao": {"n": len(sem_neg), "valor": round(sum(p["valor"] for p in sem_neg), 2), "maiores": sem_neg[:15]},
+    })
+
+
+@bp.route("/api/negociacoes/<int:neg_id>/conferencia")
+def api_conferencia_uma(neg_id):
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    if neg["status"] != "fechada":
+        return jsonify({"ok": True, "aplicavel": False})
+    erp = _erp()
+    if erp is None:
+        return jsonify({"ok": True, "aplicavel": True, "disponivel": False})
+    return jsonify({"ok": True, "aplicavel": True, "disponivel": True, **_conferir([neg], erp, date.today())[neg_id],
+                    "pode_mexer": _eh_dono(q, neg) or q["papel"] == "gestor"})
+
+
+@bp.route("/api/negociacoes/<int:neg_id>/vinculo", methods=["POST"])
+def api_vinculo(neg_id):
+    """"É este" / "não é este" para o pedido ou a verba que o sistema achou."""
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    if not (_eh_dono(q, neg) or q["papel"] == "gestor"):
+        return _erro("Você não pode alterar esta negociação.", 403)
+    b = request.get_json(silent=True) or {}
+    tipo, estado, ref = b.get("tipo"), b.get("estado"), int(core._f(b.get("ref")))
+    if tipo not in ("pedido", "verba") or estado not in ("confirmado", "recusado") or ref <= 0:
+        return _erro("Pedido inválido.")
+    store.vinculo_set(neg_id, tipo, ref, estado, q["id"])
+    store.acao(neg_id, q, "vinculo", neg["status"], neg["status"],
+               f"{'Pedido' if tipo == 'pedido' else 'Verba'} nº {ref} do ERP {'confirmado' if estado == 'confirmado' else 'marcado como não sendo desta negociação'}.")
     return jsonify({"ok": True})

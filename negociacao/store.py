@@ -104,6 +104,19 @@ ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia_pct NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS margem NUMERIC;
 
+-- fase 4: o que a pessoa disse sobre o vínculo PROVÁVEL com o ERP (pedido ou verba).
+-- O casamento é calculado na hora; aqui fica só a decisão humana: "é este" ou "não é este".
+CREATE TABLE IF NOT EXISTS neg_vinculo (
+    id             SERIAL PRIMARY KEY,
+    negociacao_id  INTEGER NOT NULL REFERENCES neg_negociacao(id),
+    tipo           TEXT NOT NULL,            -- 'pedido' | 'verba'
+    ref            BIGINT NOT NULL,          -- NUMPED | NUMVERBA
+    estado         TEXT NOT NULL,            -- 'confirmado' | 'recusado'
+    usuario_id     INTEGER,
+    quando         TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (negociacao_id, tipo, ref)
+);
+
 -- fase 3: cotação com link para o fornecedor. O link carrega um código aleatório; aqui fica só o
 -- HASH dele (quem lê o banco não monta o link de volta). Link novo = código novo; o antigo morre.
 CREATE TABLE IF NOT EXISTS neg_cotacao (
@@ -470,6 +483,72 @@ def cotacao_por_token(token):
 def cotacao_marcar_aberto(forn_id):
     with _conn() as c, c.cursor() as cur:
         cur.execute("UPDATE neg_cotacao_forn SET aberto_em = COALESCE(aberto_em, now()) WHERE id = %s", (forn_id,))
+
+
+# ───────────── conferência com o ERP (fase 4) ─────────────
+def fechadas(desde, codcomprador=None):
+    """Negociações FECHADAS desde `desde`, com os itens (para casar com pedido e verba do ERP)."""
+    args, extra = [desde], ""
+    if codcomprador:
+        extra, args = " AND n.codcomprador = %s", [desde, codcomprador]
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT n.* FROM neg_negociacao n
+                         WHERE n.excluido_em IS NULL AND n.status = 'fechada' AND n.fechado_em >= %s{extra}
+                         ORDER BY n.fechado_em DESC""", args)
+        negs = [_iso(dict(r)) for r in cur.fetchall()]
+        if negs:
+            cur.execute("SELECT * FROM neg_item WHERE negociacao_id = ANY(%s) ORDER BY id", ([n["id"] for n in negs],))
+            por = {}
+            for r in cur.fetchall():
+                por.setdefault(r["negociacao_id"], []).append(_iso(dict(r)))
+            for n in negs:
+                n["itens"] = por.get(n["id"], [])
+    return negs
+
+
+def vinculos(neg_ids):
+    """{neg_id: {'pedido': {'confirmado': ref|None, 'recusados': set}, 'verba': {...}}}"""
+    out = {}
+    if not neg_ids:
+        return out
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT negociacao_id, tipo, ref, estado FROM neg_vinculo WHERE negociacao_id = ANY(%s)", (list(neg_ids),))
+        for nid, tipo, ref, estado in cur.fetchall():
+            d = out.setdefault(nid, {}).setdefault(tipo, {"confirmado": None, "recusados": set()})
+            if estado == "confirmado":
+                d["confirmado"] = ref
+            else:
+                d["recusados"].add(ref)
+    return out
+
+
+def vinculo_set(neg_id, tipo, ref, estado, uid):
+    """Confirmar um vínculo desfaz qualquer outro confirmado do mesmo tipo; recusar só marca."""
+    with _conn() as c, c.cursor() as cur:
+        if estado == "confirmado":
+            cur.execute("DELETE FROM neg_vinculo WHERE negociacao_id=%s AND tipo=%s AND estado='confirmado'", (neg_id, tipo))
+        cur.execute("""INSERT INTO neg_vinculo (negociacao_id, tipo, ref, estado, usuario_id) VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT (negociacao_id, tipo, ref) DO UPDATE SET estado=EXCLUDED.estado,
+                         usuario_id=EXCLUDED.usuario_id, quando=now()""", (neg_id, tipo, ref, estado, uid))
+
+
+def numped_da_plataforma(pedido_ids):
+    """{pedido_id da plataforma: NUMPED do ERP} quando o pedido lançado aqui já voltou do ERP."""
+    if not pedido_ids:
+        return {}
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT to_regclass('estoque_pedidos')")
+        if not cur.fetchone()[0]:
+            return {}
+        cur.execute("SELECT id, numped_winthor FROM estoque_pedidos WHERE id = ANY(%s) AND numped_winthor IS NOT NULL",
+                    (list(pedido_ids),))
+        out = {}
+        for pid, np in cur.fetchall():
+            try:
+                out[pid] = int(str(np).strip())
+            except ValueError:
+                pass
+        return out
 
 
 def log(uid, rota, parametros):

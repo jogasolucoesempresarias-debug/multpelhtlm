@@ -166,7 +166,7 @@ def _negociacoes(cur, hoje, refazer=False):
     cur.execute("SELECT count(*) FROM neg_negociacao")
     if cur.fetchone()[0] and not refazer:
         return 0
-    cur.execute("DELETE FROM neg_evento; DELETE FROM neg_item; DELETE FROM neg_negociacao;")
+    cur.execute("DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item; DELETE FROM neg_negociacao;")
     rng = random.Random(7)
     comps = _compradores(cur)
     cur.execute("SELECT id, nome FROM multpel_users WHERE gestor_compras AND email = %s", (f"gestor@{DOMINIO}",))
@@ -226,7 +226,7 @@ def _negociacoes(cur, hoje, refazer=False):
                      criado.date() + timedelta(days=lead), prazo,
                      rng.choice(_CONTRA) if rng.random() < 0.5 else None,
                      verba, rng.choice(_VERBA) if verba else None,
-                     (criado.date() + timedelta(days=45)) if verba else None,
+                     (criado.date() + timedelta(days=21)) if verba else None,
                      val["merc"], val["nf"], val["economia"], val["economia_pct"], val["margem"],
                      val["nf"] if status in ("liberada", "fechada") and val["nf"] > alc[cod] else None,
                      uid, criado, atualizado, fechado))
@@ -259,6 +259,71 @@ def _negociacoes(cur, hoje, refazer=False):
     cur.execute("""INSERT INTO neg_config (chave, valor) VALUES ('demo_ancora', %s)
                    ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor""", (json.dumps(hoje.isoformat()),))
     return n
+
+
+# ───── o "ERP" das negociações fechadas (fase 4: conferência negociado × pedido × verba) ─────
+# Números ≥ 950000 — longe dos do gerador (pedidos 500 mil, verbas 700 mil) — para apagar e
+# refazer sem tocar no resto da base. As datas andam com a base (`avancar_demo` desloca
+# pcpedido/pcverba), as negociações com o `--avancar` deste script: os dois andam juntos.
+ERP_BASE = 950000
+
+
+def _erp_das_fechadas(cur, hoje):
+    """Pedido e verba no ERP para cada negociação fechada, com uma história de cada tipo:
+    a mais antiga SEM pedido, a mais nova AGUARDANDO (ainda no prazo), uma com pedido DIFERENTE
+    (quantidade e preço acima do negociado), uma com produtos a mais conferida pelo IPI, e o resto
+    igual ao negociado. Verba: a mais antiga vencida sem lançar, a seguinte lançada, a última a lançar."""
+    cur.execute("DELETE FROM pcitem WHERE numped >= %s", (ERP_BASE,))
+    cur.execute("DELETE FROM pcpedido WHERE numped >= %s", (ERP_BASE,))
+    cur.execute("DELETE FROM pcaplicverba WHERE numverba >= %s", (ERP_BASE,))
+    cur.execute("DELETE FROM pcverba WHERE numverba >= %s", (ERP_BASE,))
+    cur.execute("SELECT codfilial FROM pcpedido GROUP BY 1 ORDER BY count(*) DESC LIMIT 1")
+    r = cur.fetchone()
+    filial = r[0] if r else "1"
+    cur.execute("""SELECT id, codfornec, codcomprador, fechado_em::date, entrega_prevista, verba_valor, verba_vencimento
+                     FROM neg_negociacao WHERE status = 'fechada' ORDER BY fechado_em""")
+    fechadas = cur.fetchall()
+    numped, numverba, n_ped, n_verba = ERP_BASE, ERP_BASE, 0, 0
+    com_verba = [f for f in fechadas if f[5]]
+    for pos, (nid, cf, cc, fech, entrega, verba, venc) in enumerate(fechadas):
+        if pos == 0 or pos == len(fechadas) - 1:
+            continue                                         # sem pedido / aguardando
+        cur.execute("SELECT codprod, qt_un, custo_un FROM neg_item WHERE negociacao_id = %s ORDER BY id", (nid,))
+        itens = [(cp, float(q), float(c)) for cp, q, c in cur.fetchall()]
+        linhas, divergente, com_ipi = [], pos == 2, pos == 3
+        for i, (cp, q, c) in enumerate(itens):
+            if divergente and i == 0:
+                q, c = round(q * 1.2), c * 1.06                     # pediu 20% a mais, 6% mais caro
+            ipi = 5.0 if (com_ipi or (divergente and i == 0)) else 0.0
+            linhas.append((cp, q, c, ipi, round(c * ipi / 100, 4)))
+        if com_ipi:                                          # e mais dois produtos do fornecedor
+            cur.execute("""SELECT codprod FROM pcprodut WHERE codfornec = %s AND codprod <> ALL(%s)
+                            ORDER BY codprod LIMIT 2""", (cf, [x[0] for x in itens]))
+            linhas += [(x[0], 24.0, 10.0, 5.0, 0.5) for x in cur.fetchall()]
+        emissao = fech + timedelta(days=1)
+        total = round(sum(q * c * (1 + ipi / 100) for _cp, q, c, ipi, _v in linhas), 2)
+        if not divergente and not com_ipi:                   # igual ao negociado: o total da nota bate
+            cur.execute("SELECT valor_nf FROM neg_negociacao WHERE id = %s", (nid,))
+            total = float(cur.fetchone()[0])
+        chegou = entrega and entrega <= hoje
+        numped += 1
+        cur.execute("""INSERT INTO pcpedido (numped, dtemissao, codfilial, codfornec, codcomprador, vltotal, vlentregue,
+                         dtvenc, dtentradaestoque, dtprevent) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (numped, emissao, filial, cf, cc, total, total if chegou else 0,
+                     emissao + timedelta(days=28), entrega if chegou else None, entrega))
+        for cp, q, c, ipi, vlipi in linhas:
+            cur.execute("""INSERT INTO pcitem (numped, codprod, qtpedida, qtentregue, periipi, vlipi, percst, vlst)
+                           VALUES (%s,%s,%s,%s,%s,%s,0,0)""", (numped, cp, q, q if chegou else 0, ipi, vlipi))
+        n_ped += 1
+    if len(com_verba) >= 2:                                  # a 1ª vence sem lançar; a 2ª é lançada
+        nid, cf, cc, fech, _e, verba, venc = com_verba[1]
+        numverba += 1
+        cur.execute("""INSERT INTO pcverba (numverba, codfilial, codfornec, codcomprador, valor, tipo, formapgto,
+                         referencia, codconta, dtemissao, dtvenc, dtcancel)
+                       VALUES (%s,%s,%s,%s,%s,'CC','DESCONTO',%s,NULL,%s,%s,NULL)""",
+                    (numverba, filial, cf, cc, float(verba), f"NEGOCIACAO {nid}", fech + timedelta(days=3), venc))
+        n_verba += 1
+    return n_ped, n_verba
 
 
 def _avancar(cur, hoje):
@@ -314,7 +379,10 @@ def main():
             print(f"  {login}@{DOMINIO} -> {nome} (comprador {cod}, {depto.lower()})")
         print(f"  orçamento por comprador: {_metas(cur, hoje)} lançamento(s)")
         _alcadas(cur)
-        print(f"  negociações de exemplo: {_negociacoes(cur, hoje, refazer=a.refazer)}")
+        n = _negociacoes(cur, hoje, refazer=a.refazer)
+        print(f"  negociações de exemplo: {n}")
+        if n:
+            print("  pedidos e verbas no ERP das fechadas: %s pedido(s), %s verba(s)" % _erp_das_fechadas(cur, hoje))
         c.commit()
 
 

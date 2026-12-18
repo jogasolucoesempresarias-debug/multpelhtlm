@@ -860,6 +860,27 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     - `/cotacao/` é rota neutra na guarda do Comercial e fica FORA da guarda de login do módulo.
   - O comprador pode **digitar** o preço recebido por fora (WhatsApp/telefone) — fica marcado.
   - Gate: `tests/test_negociacao_fase3.py`.
+- **Fase 4 (conferência com o ERP — aba "Conferência com o ERP" + bloco "No ERP" no detalhe):**
+  - O que foi **fechado aqui** × o que **aconteceu no ERP**: o pedido de compra (quantidade, preço,
+    total da nota) e a **verba prometida** (lançada, a lançar, vencida sem lançar). Mais os pedidos
+    do ERP dos últimos 30 dias **sem negociação registrada** (quanto da compra passa por fora).
+  - Lê as MESMAS funções com cache das abas Orçamento e Verbas (`ER._pedidos_data`, `ER._verbas_raw`):
+    nenhuma consulta nova ao ERP.
+  - ⚠️ **O ERP não guarda o número da nossa negociação**: o vínculo é **provável** (mesmo
+    fornecedor, pedido de 2 dias antes a 15 depois do fechamento, **pelo menos metade** dos produtos
+    negociados; empate → o mais perto da data) e a tela diz isso. A pessoa aperta **"É este" / "Não é
+    este"** (`neg_vinculo`, com histórico); a decisão dela vence o cálculo. Pedido lançado pela
+    própria plataforma (número que voltou do ERP) é certeza.
+  - ⚠️ **O item do pedido no Winthor não traz preço unitário**: ele sai do IPI (`VLIPI ÷ PERIPI`);
+    sem IPI, o preço só se confere pelo **total da nota** e só quando o pedido tem exatamente os
+    produtos negociados. Fora disso a tela diz "preço não conferível". Produto **a mais** no pedido
+    não é divergência (o comprador negocia 2 itens e pede 30 no mesmo pedido).
+  - **ERP fora = "conferência indisponível"**, nunca "tudo sem pedido" (falso alarme).
+  - Pendências novas no "precisa de você" do painel: pedido diferente do negociado, fechada sem
+    pedido (passados 15 dias), verba vencida sem lançar.
+  - Demo: o seed cria, para as fechadas, pedidos e verba com números ≥ 950000 (uma de cada
+    história: sem pedido, aguardando, diferente, com produtos a mais conferida pelo IPI, igual).
+  - Gate: `tests/test_negociacao_fase4.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

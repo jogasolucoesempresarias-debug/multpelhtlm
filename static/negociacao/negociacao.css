@@ -140,7 +140,11 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 .neg-pr:hover, .neg-pr:focus { background: var(--surface2); outline: none; }
 .neg-pr.t-aval { border-left-color: var(--orange); }
 .neg-pr.t-produto, .neg-pr.t-orcamento { border-left-color: var(--red); }
-.neg-pr.t-sem_resposta, .neg-pr.t-liberada_parada { border-left-color: var(--yellow); }
+.neg-pr.t-sem_resposta, .neg-pr.t-liberada_parada, .neg-pr.t-sem_pedido { border-left-color: var(--yellow); }
+.neg-pr.t-pedido_divergente, .neg-pr.t-verba_vencida { border-left-color: var(--red); }
+.neg-erp { font-size: .8rem; }
+.neg-dif { margin: 8px 0 0; padding-left: 18px; }
+.neg-dif li { margin: 3px 0; }
 .neg-comp-l { display: grid; grid-template-columns: 220px minmax(0, 1fr) 150px; gap: 12px; align-items: center; padding: 9px 0;
   border-top: 1px solid var(--border); font-size: .82rem; }
 .neg-comp-l:first-of-type { border-top: 0; }

@@ -442,3 +442,159 @@ def comparativo(itens, fornecedores, precos):
             "tudo_com": tudo_com,
             "economia": round(ref_total - custo_com_ref, 2) if ref_total else None,
             "n_respondidos": sum(1 for f in fornecedores if f.get("respondido_em"))}
+
+
+# ═════════════════════════ conferência com o ERP (fase 4) ═════════════════════════
+# O ERP não guarda o número da nossa negociação: o vínculo é PROVÁVEL (mesmo fornecedor, mesmos
+# produtos, data perto do fechamento) e a tela diz isso. A pessoa confirma ou recusa — e a decisão
+# dela vence o cálculo dali em diante.
+PEDIDO_ANTES, PEDIDO_DEPOIS = 2, 15          # dias em torno do fechamento em que o pedido pode cair
+VERBA_ANTES, VERBA_DEPOIS = 7, 15            # dias em torno da negociação/vencimento da verba
+TOL_QTD, TOL_PRECO, TOL_TOTAL = 0.01, 0.005, 0.01
+
+
+def _n(v):
+    return int(_f(v))
+
+
+def _br(v, casas=0):
+    """1234.5 → '1.234,50' (casas=2) — o texto da divergência é lido por gente, não por máquina."""
+    return f"{v:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def casar_pedido(neg, cab, itens_por_ped, vinc=None):
+    """O pedido do ERP que corresponde à negociação FECHADA — ou None.
+
+    Confirmado pela pessoa (ou pelo número que voltou do ERP) vence. Senão, entre os pedidos do
+    MESMO fornecedor emitidos de `PEDIDO_ANTES` dias antes a `PEDIDO_DEPOIS` depois do
+    fechamento e não recusados, o que tem mais produtos em comum; empate → o mais perto da data.
+    Precisa ter pelo menos METADE dos produtos negociados: fornecedor de supermercado recebe pedido
+    toda semana, e um pedido com 1 de 3 produtos viraria "pedido diferente do negociado" — alarme
+    falso no painel do gestor. Pedido partido em dois a pessoa confirma à mão."""
+    vinc = vinc or {}
+    por_num = {_n(r.get("NUMPED")): r for r in cab}
+    conf = vinc.get("confirmado")
+    if conf and conf in por_num:
+        return {"numped": conf, "estado": "confirmado", "cab": por_num[conf]}
+    fech = _dia(neg.get("fechado_em"))
+    if not fech:
+        return None
+    meus = {it["codprod"] for it in neg.get("itens") or []}
+    minimo = max(1, -(-len(meus) // 2))
+    melhor = None
+    for r in cab:
+        num = _n(r.get("NUMPED"))
+        if _n(r.get("CODFORNEC")) != _n(neg.get("codfornec")) or num in vinc.get("recusados", set()):
+            continue
+        dt = _dia(r.get("DTEMISSAO"))
+        if not dt or not (fech - timedelta(days=PEDIDO_ANTES) <= dt <= fech + timedelta(days=PEDIDO_DEPOIS)):
+            continue
+        comuns = len(meus & {_n(i.get("CODPROD")) for i in itens_por_ped.get(num, [])})
+        if comuns < minimo:
+            continue
+        chave = (comuns, -abs((dt - fech).days))
+        if melhor is None or chave > melhor[0]:
+            melhor = (chave, num, r)
+    return {"numped": melhor[1], "estado": "provavel", "cab": melhor[2]} if melhor else None
+
+
+def conferir_pedido(neg, ped_itens, vltotal):
+    """Diferenças entre o negociado e o pedido. Cada uma com o impacto em R$ quando dá para medir.
+
+    ⚠️ O item do pedido no ERP não traz o preço unitário (o preço de tabela vem vazio no Winthor):
+    ele só se deduz pelo IPI (VLIPI ÷ PERIPI). Sem IPI, o preço só se confere pelo TOTAL da nota,
+    e só quando o pedido tem exatamente os produtos negociados. Fora disso, "não conferível"."""
+    neg_it = {it["codprod"]: it for it in neg.get("itens") or []}
+    ped = {_n(i.get("CODPROD")): i for i in ped_itens}
+    dif, preco_conferido = [], False
+    for cod, it in neg_it.items():
+        p = ped.get(cod)
+        if not p:
+            dif.append({"tipo": "falta", "codprod": cod, "descricao": it.get("descricao"),
+                        "texto": "negociado e não está no pedido"})
+            continue
+        qn, qp = _f(it.get("qt_un")), _f(p.get("qtped"))
+        if qn and abs(qp - qn) > max(1.0, qn * TOL_QTD):
+            dif.append({"tipo": "qtd", "codprod": cod, "descricao": it.get("descricao"), "negociado": qn, "pedido": qp,
+                        "valor": round((qp - qn) * _f(it.get("custo_un")), 2),
+                        "texto": f"pedido com {_br(qp)} un, negociado {_br(qn)}"})
+        ipi, vlipi = _f(p.get("periipi")), _f(p.get("vlipi"))
+        if ipi > 0 and vlipi > 0:
+            preco_conferido = True
+            pp, pn = vlipi / (ipi / 100.0), _f(it.get("custo_un"))
+            if pn and pp > pn * (1 + TOL_PRECO):
+                dif.append({"tipo": "preco", "codprod": cod, "descricao": it.get("descricao"),
+                            "negociado": round(pn, 4), "pedido": round(pp, 4), "valor": round((pp - pn) * min(qn, qp or qn), 2),
+                            "texto": f"preço R$ {_br(pp, 2)} no pedido, negociado R$ {_br(pn, 2)}"})
+    # produto a MAIS no pedido não é divergência: o comprador negocia 2 itens e pede 30 no mesmo
+    # pedido. Só se conta, para a tela dizer — e para o total não ser comparado (não é o mesmo).
+    outros = sum(1 for cod in ped if cod not in neg_it)
+    mesmos = set(ped) == set(neg_it)
+    if not preco_conferido and mesmos and _f(vltotal) > 0 and _f(neg.get("valor_nf")) > 0:
+        preco_conferido = True
+        vn, vp = _f(neg["valor_nf"]), _f(vltotal)
+        if vp > vn * (1 + TOL_TOTAL):
+            dif.append({"tipo": "total", "valor": round(vp - vn, 2),
+                        "texto": f"nota do pedido R$ {_br(vp, 2)} contra R$ {_br(vn, 2)} negociados"})
+    return {"divergencias": dif, "preco_conferido": preco_conferido, "outros_produtos": outros,
+            "impacto": round(sum(_f(d.get("valor")) for d in dif if _f(d.get("valor")) > 0), 2)}
+
+
+def situacao_pedido(neg, casado, conferencia, hoje):
+    """`confirmado` | `provavel` | `divergente` | `aguardando` (ainda no prazo) | `sem_pedido`."""
+    if casado:
+        if conferencia and conferencia["divergencias"]:
+            return "divergente"
+        return casado["estado"]
+    fech = _dia(neg.get("fechado_em"))
+    return "aguardando" if fech and (hoje - fech).days <= PEDIDO_DEPOIS else "sem_pedido"
+
+
+def casar_verba(neg, verbas, hoje, vinc=None):
+    """A verba lançada no ERP que corresponde à verba PROMETIDA na negociação.
+
+    → {'estado': 'lancada'|'a_lancar'|'vencida'|None, 'numverba', 'valor', 'data', 'provavel'}.
+    Candidata: mesmo fornecedor, não cancelada, emitida de `VERBA_ANTES` dias antes da negociação
+    até `VERBA_DEPOIS` depois do vencimento prometido; a de valor mais perto do prometido."""
+    prometida = _f(neg.get("verba_valor"))
+    if prometida <= 0:
+        return {"estado": None}
+    vinc = vinc or {}
+    por_num = {_n(v.get("NUMVERBA")): v for v in verbas}
+    conf = vinc.get("confirmado")
+    if conf and conf in por_num:
+        v = por_num[conf]
+        return {"estado": "lancada", "numverba": conf, "valor": _f(v.get("VALOR")), "data": v.get("DTEMISSAO"), "provavel": False}
+    ini = _dia(neg.get("criado_em"))
+    venc = _dia(neg.get("verba_vencimento")) or ((_dia(neg.get("fechado_em")) or ini) + timedelta(days=60) if ini else None)
+    melhor = None
+    for v in verbas:
+        num = _n(v.get("NUMVERBA"))
+        if _n(v.get("CODFORNEC")) != _n(neg.get("codfornec")) or v.get("DTCANCEL") or num in vinc.get("recusados", set()):
+            continue
+        dt = _dia(v.get("DTEMISSAO"))
+        if not dt or not ini or not venc or not (ini - timedelta(days=VERBA_ANTES) <= dt <= venc + timedelta(days=VERBA_DEPOIS)):
+            continue
+        dist = abs(_f(v.get("VALOR")) - prometida)
+        if melhor is None or dist < melhor[0]:
+            melhor = (dist, num, v)
+    if melhor:
+        v = melhor[2]
+        return {"estado": "lancada", "numverba": melhor[1], "valor": _f(v.get("VALOR")), "data": v.get("DTEMISSAO"), "provavel": True}
+    return {"estado": "vencida" if venc and hoje > venc else "a_lancar", "vencimento": venc.isoformat() if venc else None}
+
+
+def pedidos_sem_negociacao(cab, numpeds_casados, cods_comprador, ini, comp_por_cod):
+    """Pedidos do ERP emitidos desde `ini`, dos compradores no escopo, que não casaram com
+    nenhuma negociação — a medida de quanto a compra passa por fora do registro."""
+    out = []
+    for r in cab:
+        num = _n(r.get("NUMPED"))
+        dt = _dia(r.get("DTEMISSAO"))
+        cc = _n(r.get("CODCOMPRADOR"))
+        if num in numpeds_casados or not dt or dt < ini or (cods_comprador is not None and cc not in cods_comprador):
+            continue
+        out.append({"numped": num, "data": dt.isoformat(), "codfornec": _n(r.get("CODFORNEC")),
+                    "comprador": comp_por_cod.get(cc), "valor": round(_f(r.get("VLTOTAL")), 2)})
+    out.sort(key=lambda x: -x["valor"])
+    return out

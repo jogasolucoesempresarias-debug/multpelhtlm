@@ -20,6 +20,7 @@
     ['neg_painel', 'Painel do gestor'],
     ['neg_lista', 'Negociações'],
     ['neg_cotacoes', 'Cotações'],
+    ['neg_conferencia', 'Conferência com o ERP'],
   ];
 
   function montarDom() {
@@ -283,6 +284,7 @@
       </div>
       <div id="neg-perda" class="neg-perda" hidden><select id="neg-motivo"><option value="">Por que não fechou?</option>${Object.entries(c.motivos_perda || {}).map(([k, r]) => `<option value="${k}">${esc(r)}</option>`).join('')}</select><button class="btn" id="neg-perda-ok">Confirmar</button></div>
       ${acoes.includes('fechar') ? '<div class="neg-mini muted" style="margin-top:6px">"Fechar negócio" abre o pedido de compra já preenchido. <a href="#" id="neg-fechar-sem">Fechar sem gerar pedido</a></div>' : ''}` : ''}
+      ${n.status === 'fechada' ? '<div class="d-sec">No ERP</div><div id="neg-erp">' + LOADER + '</div>' : ''}
       <div class="d-sec">Conversa</div>
       <ul class="neg-hist">${(n.eventos || []).map(e => `<li><div class="neg-hist-q">${esc(e.usuario_nome || '—')} · ${horaBR(e.quando)}${e.para_status && e.para_status !== e.de_status ? ' · ' + badge(e.para_status) : ''}</div>${esc(e.texto || '')}</li>`).join('')}</ul>
       ${(j.acoes || []).includes('comentar') ? `<div class="neg-coment"><input type="text" id="neg-texto" maxlength="1000" placeholder="${c.papel === 'gestor' ? 'Orientar o comprador…' : 'Escrever na conversa…'}"><button class="btn" id="neg-coment-ok">Enviar</button></div>` : ''}`;
@@ -306,6 +308,42 @@
     const fs = $('#neg-fechar-sem'); if (fs) fs.onclick = e => { e.preventDefault(); if (confirm('Fechar sem gerar o pedido de compra aqui?')) agir('fechar'); };
     const co = $('#neg-coment-ok'); if (co) co.onclick = () => { if (!texto()) return; agir('comentar'); };
     const ti = $('#neg-texto'); if (ti) ti.onkeydown = e => { if (e.key === 'Enter' && texto()) agir('comentar'); };
+    if (n.status === 'fechada') pintarErp(n);
+  }
+
+  // ───── bloco "No ERP" do detalhe (fase 4) ─────
+  const SIT_PED = { confirmado: ['Pedido confirmado', 's-fechada'], provavel: ['Pedido provável', 's-conversa'],
+    divergente: ['Pedido diferente do negociado', 's-gestor'], aguardando: ['Aguardando o pedido no ERP', 's-fornecedor'],
+    sem_pedido: ['Sem pedido no ERP', 's-perdida'] };
+  const SIT_VERBA = { lancada: ['Verba lançada', 's-fechada'], a_lancar: ['Verba a lançar', 's-fornecedor'], vencida: ['Verba vencida e não lançada', 's-gestor'] };
+
+  async function pintarErp(n) {
+    const box = $('#neg-erp'); if (!box) return;
+    let j;
+    try { j = await getJSON(`/negociacao/api/negociacoes/${n.id}/conferencia?${qs({ unidade: unidade() })}`); }
+    catch (e) { box.innerHTML = `<div class="muted neg-mini">${esc(e.message)}</div>`; return; }
+    if (!j.disponivel) { box.innerHTML = '<div class="muted neg-mini">Conferência indisponível agora (base do ERP fora). Tente mais tarde.</div>'; return; }
+    const p = j.pedido, v = j.verba, [rp, cp] = SIT_PED[p.situacao] || [p.situacao, ''];
+    const botoes = (tipo, ref, estado) => j.pode_mexer && ref ? `<div class="neg-link-b" style="margin-top:6px">
+      ${estado !== 'confirmado' ? `<button class="btn sm primary" data-vinc="${tipo}" data-ref="${ref}" data-est="confirmado">É este</button>` : ''}
+      <button class="btn sm" data-vinc="${tipo}" data-ref="${ref}" data-est="recusado">Não é este</button></div>` : '';
+    box.innerHTML = `<div class="neg-erp">
+      <div><span class="neg-st ${cp}">${esc(rp)}</span>
+        ${p.numped ? ` <b>nº ${p.numped}</b> <span class="muted">· ${dataBR(p.data)} · ${R0(p.valor)} com impostos${p.estado === 'provavel' ? ' · achado pelo sistema (mesmo fornecedor, produtos em comum, data perto do fechamento): confira' : ''}</span>` : ''}
+        ${p.situacao === 'aguardando' ? '<div class="muted neg-mini">O pedido costuma cair até 15 dias depois de fechar.</div>' : ''}
+        ${(p.divergencias || []).length ? `<ul class="neg-dif">${p.divergencias.map(d => `<li>${d.descricao ? '<b>' + esc(d.descricao) + '</b>: ' : ''}${esc(d.texto)}${d.valor > 0 ? ` <span class="neg-ruim">(${R0(d.valor)})</span>` : ''}</li>`).join('')}</ul>` : ''}
+        ${p.outros_produtos ? `<div class="muted neg-mini">O pedido tem mais ${p.outros_produtos} produto(s) que não estavam nesta negociação (normal: não entram na conferência).</div>` : ''}
+        ${p.numped && !p.preco_conferido ? '<div class="muted neg-mini">Preço não conferível: o item do pedido no ERP não traz o preço unitário e o pedido não tem exatamente os produtos negociados.</div>' : ''}
+        ${p.numped && p.estado !== 'confirmado' ? botoes('pedido', p.numped, p.estado) : (p.numped ? botoes('pedido', p.numped, 'confirmado') : '')}
+      </div>
+      ${v.estado ? `<div style="margin-top:10px"><span class="neg-st ${(SIT_VERBA[v.estado] || [])[1] || ''}">${esc((SIT_VERBA[v.estado] || [v.estado])[0])}</span>
+        <span class="muted">· prometida ${R0(n.verba_valor)}${v.numverba ? ` · verba nº ${v.numverba} de ${R0(v.valor)} em ${dataBR(v.data)}${v.provavel ? ' (provável)' : ''}` : (v.vencimento ? ' · vencimento ' + dataBR(v.vencimento) : '')}</span>
+        ${v.numverba ? botoes('verba', v.numverba, v.provavel ? 'provavel' : 'confirmado') : ''}</div>` : ''}
+    </div>`;
+    box.querySelectorAll('[data-vinc]').forEach(b => b.onclick = async () => {
+      try { await enviar(`/negociacao/api/negociacoes/${n.id}/vinculo`, { tipo: b.dataset.vinc, ref: +b.dataset.ref, estado: b.dataset.est }); toast('Anotado ✓'); abrirDetalhe(n.id); }
+      catch (e) { toast(e.message, true); }
+    });
   }
 
   /* Fechar = o pedido de compra que o comprador já conhece (caixas, impostos, PDF, planilha do
@@ -1043,5 +1081,40 @@
       async x => { try { const r = await enviar(`/negociacao/api/cotacoes/${id}/fornecedores`, { codfornec: x.codfornec }); mostrarLinks([{ fornecedor: x.fornecedor, url: r.url }], k.titulo, k.prazo, recarregar); } catch (e) { toast(e.message, true); } });
   }
 
-  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes };
+  // ═════════════════════════ CONFERÊNCIA COM O ERP (fase 4) ═════════════════════════
+  async function renderConferencia() {
+    const el = $('#v-neg_conferencia');
+    if (!el.dataset.pronto) el.innerHTML = LOADER;
+    try {
+      const [c, j] = await Promise.all([contexto(), getJSON('/negociacao/api/conferencia?' + qs({ unidade: unidade() }))]);
+      el.dataset.pronto = '1';
+      if (!j.disponivel) { el.innerHTML = '<div class="empty">Conferência indisponível agora: a base do ERP não respondeu. Tente mais tarde.</div>'; return; }
+      const r = j.resumo, sn = j.sem_negociacao;
+      el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Conferência com o ERP</h2>
+          <div class="muted">O que foi fechado aqui apareceu no ERP como combinado? Pedido e verba das negociações fechadas nos últimos ${j.dias} dias.</div></div></div>
+        <div class="kpi-grid">
+          ${kpiSimples('Fechadas', int(r.fechadas), null, `${int(r.conferidas)} com o pedido conferido`)}
+          ${kpiSimples('Pedido diferente do negociado', int(r.divergentes), r.divergentes ? 'var(--orange)' : null, r.impacto ? R0(r.impacto) + ' a mais' : 'sem diferença em R$')}
+          ${kpiSimples('Fechadas sem pedido', int(r.sem_pedido), r.sem_pedido ? 'var(--red)' : null, `${int(r.aguardando)} ainda no prazo`)}
+          ${kpiSimples('Verba prometida e não lançada', R0(r.verba_vencida), r.verba_vencida ? 'var(--red)' : null, 'já venceu · ' + R0(r.verba_lancada) + ' lançadas')}
+        </div>
+        <div class="panel"><h3>Negociações fechadas</h3>${j.negociacoes.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr>
+          <th>Negociação</th><th>Comprador</th><th class="r">Valor</th><th>Pedido no ERP</th><th>Diferenças</th><th>Verba</th></tr></thead><tbody>
+          ${j.negociacoes.map(l => { const p = l.pedido, [rp, cp] = SIT_PED[p.situacao] || [p.situacao, ''], vv = l.verba;
+            return `<tr class="neg-linha" data-id="${l.id}" tabindex="0"><td><b>${esc(l.fornecedor)}</b><div class="neg-sub">nº ${l.id} · fechada em ${dataBR(l.fechado_em)}</div></td>
+              <td>${esc(l.comprador || '—')}</td><td class="r num">${R0(l.valor_nf)}</td>
+              <td><span class="neg-st ${cp}">${esc(rp)}</span>${p.numped ? `<div class="neg-sub">nº ${p.numped} · ${dataBR(p.data)}</div>` : ''}</td>
+              <td class="neg-mini">${(p.divergencias || []).map(d => esc(d.texto)).slice(0, 2).join('<br>') || (p.numped && !p.preco_conferido ? '<span class="muted">preço não conferível</span>' : '<span class="muted">—</span>')}</td>
+              <td>${vv.estado ? `<span class="neg-st ${(SIT_VERBA[vv.estado] || [])[1] || ''}">${esc((SIT_VERBA[vv.estado] || [vv.estado])[0])}</span><div class="neg-sub">${R0(l.verba_valor)}</div>` : '<span class="muted">sem verba</span>'}</td></tr>`; }).join('')}
+          </tbody></table></div>` : '<div class="muted neg-mini">Nenhuma negociação fechada no período.</div>'}</div>
+        <div class="panel"><h3>Pedidos do ERP sem negociação registrada <span class="muted">últimos 30 dias</span></h3>
+          <div class="muted neg-mini" style="margin-bottom:8px">${int(sn.n)} pedidos, ${R0(sn.valor)} com impostos, emitidos no ERP sem uma negociação fechada aqui. É a medida de quanto da compra ainda passa por fora do registro.</div>
+          ${sn.maiores.length ? `<table class="neg-tab-res"><thead><tr><th>Pedido</th><th>Fornecedor</th><th>Comprador</th><th>Emissão</th><th class="r">Valor</th></tr></thead><tbody>
+            ${sn.maiores.map(p => `<tr><td>nº ${p.numped}</td><td>${esc(p.fornecedor)}</td><td>${esc(p.comprador || '—')}</td><td>${dataBR(p.data)}</td><td class="r num">${R0(p.valor)}</td></tr>`).join('')}</tbody></table>` : ''}
+        </div>`;
+      el.querySelectorAll('.neg-linha').forEach(tr => { tr.onclick = () => abrirDetalhe(+tr.dataset.id); tr.onkeydown = e => { if (e.key === 'Enter') abrirDetalhe(+tr.dataset.id); }; });
+    } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir a conferência (${esc(e.message)}).</div>`; }
+  }
+
+  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_conferencia: renderConferencia };
 })();
