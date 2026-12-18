@@ -90,6 +90,19 @@ def _locais_recebimento(cur):
     return len(filiais)
 
 
+def _agenda_demo(cur):
+    """Fase 1: 45 dias de histórico (fornecedores pontuais, atrasados e faltosos), hoje coerente
+    com a hora e os próximos 6 dias — sempre pelas janelas da regra de verdade (agendamento/demo.py)."""
+    from agendamento import core as ag, demo
+    cur.execute("SELECT codfilial, docas, horarios FROM ag_local WHERE ativo ORDER BY codfilial")
+    locais = [{"codfilial": r[0], "docas": r[1], "horarios": r[2]} for r in cur.fetchall()]
+    cur.execute("SELECT valor FROM ag_config WHERE chave = 'regras'")
+    r = cur.fetchone()
+    regras = ag.validar_regras(r[0]) if r and r[0] else ag.REGRAS_PADRAO
+    agora = ag.agora_brt()
+    return demo.montar(cur, locais, regras, agora.date(), agora)
+
+
 # ───────────────────────── orçamento, alçada e negociações de exemplo ─────────────────────────
 # Orçamento "por comprador" (ORCAMENTO_MODELO=comprador): fração da venda de 30 dias do setor,
 # diferente por comprador para o painel ter quem sobra e quem aperta.
@@ -409,6 +422,14 @@ def _avancar(cur, hoje):
                          entrega_prevista = entrega_prevista + %(d)s, prazo_resposta = prazo_resposta + %(d)s,
                          verba_vencimento = verba_vencimento + %(d)s""", {"d": dias})
         cur.execute("UPDATE neg_evento SET quando = quando + %s * interval '1 day'", (dias,))
+        if _agendamento_ligado():        # a agenda anda junto; o dia de hoje se refaz sozinho ao abrir
+            cur.execute("""UPDATE ag_agendamento SET dia = dia + %(d)s, inicio = inicio + %(d)s * interval '1 day',
+                             fim = fim + %(d)s * interval '1 day', chegou_em = chegou_em + %(d)s * interval '1 day',
+                             doca_em = doca_em + %(d)s * interval '1 day', descarregou_em = descarregou_em + %(d)s * interval '1 day',
+                             liberado_em = liberado_em + %(d)s * interval '1 day', recusado_em = recusado_em + %(d)s * interval '1 day',
+                             cancelado_em = cancelado_em + %(d)s * interval '1 day', criado_em = criado_em + %(d)s * interval '1 day'""",
+                        {"d": dias})
+            cur.execute("UPDATE ag_evento SET quando = quando + %s * interval '1 day'", (dias,))
         cur.execute("UPDATE neg_config SET valor = %s WHERE chave = 'demo_ancora'", (json.dumps(hoje.isoformat()),))
     _metas(cur, hoje)
     return dias
@@ -446,6 +467,7 @@ def main():
             _upsert(cur, f"recebimento@{DOMINIO}", "Portaria Recebimento", senha, areas=["agendamento"])
             print(f"  recebimento@{DOMINIO} -> só o Agendamento (portaria)")
             print(f"  locais de recebimento configurados: {_locais_recebimento(cur)}")
+            print(f"  agenda de demonstração: {_agenda_demo(cur)} agendamentos (histórico, hoje e próximos dias)")
         for login, depto, codepto in SETORES:
             cod, nome = _comprador_do_setor(cur, codepto)
             if not cod:

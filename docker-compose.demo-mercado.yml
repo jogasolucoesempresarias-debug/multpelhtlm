@@ -38,6 +38,8 @@ services:
       MODULOS: "compras,negociacao,agendamento"
       # supermercado: o gestor define o orçamento de cada comprador no mês (não é 65% da venda)
       ORCAMENTO_MODELO: "comprador"
+      # agenda de demonstração: o dia de hoje acompanha a hora enquanto ninguém mexe (agendamento/demo.py)
+      DEMO_AGENDA: "1"
       DATA_SOURCE: "postgres"
       ANALYTICS_DB_NAME: "joga_demo"
       DB_HOST: "mercado-postgres"

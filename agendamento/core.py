@@ -141,3 +141,195 @@ def estimativa(local, regras):
 def papel(role, gestor_recebimento):
     """`gestor` configura (lojas, docas, horários, regras); `recebimento` opera (agenda e portaria)."""
     return "gestor" if role == "admin" or gestor_recebimento else "recebimento"
+
+
+# ═════════════════════════ fase 1: agenda interna + portaria ═════════════════════════
+# ⚠️ HORA: o servidor de produção roda em UTC. Toda hora é gravada com fuso (TIMESTAMPTZ) e
+# calculada no horário de Brasília. Fuso FIXO −03:00 de propósito: o Brasil não tem horário de
+# verão desde 2019, e o contêiner pode não ter a base de fusos (zoneinfo) instalada.
+from datetime import date, datetime, timedelta, timezone  # noqa: E402
+
+BRT = timezone(timedelta(hours=-3), "BRT")
+
+STATUS = {
+    "agendado": "Agendado", "chegou": "Chegou", "na_doca": "Na doca", "descarregado": "Descarregado",
+    "liberado": "Liberado", "nao_compareceu": "Não compareceu", "recusado": "Recusado", "cancelado": "Cancelado",
+}
+ATIVOS = ("agendado", "chegou", "na_doca", "descarregado", "nao_compareceu")   # ocupam ou podem ocupar a doca
+OCUPA_DOCA = ("agendado", "chegou", "na_doca", "descarregado", "liberado")     # contam na agenda do dia
+MOTIVOS_RECUSA = {"divergencia": "Nota diferente do pedido", "avaria": "Avaria", "fora_horario": "Fora do horário",
+                  "sem_agendamento": "Sem agendamento", "outro": "Outro motivo"}
+
+# Ação da portaria → de onde pode sair, para onde vai e qual hora ela grava.
+TRANSICOES = {
+    "chegou":      {"de": ("agendado", "nao_compareceu"), "para": "chegou", "campo": "chegou_em"},
+    "doca":        {"de": ("chegou",), "para": "na_doca", "campo": "doca_em"},
+    "descarregou": {"de": ("na_doca",), "para": "descarregado", "campo": "descarregou_em"},
+    "liberar":     {"de": ("descarregado",), "para": "liberado", "campo": "liberado_em"},
+    "recusar":     {"de": ("agendado", "chegou", "na_doca", "nao_compareceu"), "para": "recusado", "campo": "recusado_em"},
+    "nao_veio":    {"de": ("agendado",), "para": "nao_compareceu", "campo": None},
+    "cancelar":    {"de": ("agendado",), "para": "cancelado", "campo": "cancelado_em"},
+}
+PROXIMO = {"agendado": "chegou", "nao_compareceu": "chegou", "chegou": "doca", "na_doca": "descarregou",
+           "descarregado": "liberar"}
+ROTULO_ACAO = {"chegou": "Chegou", "doca": "Na doca", "descarregou": "Descarregou", "liberar": "Liberar"}
+
+
+def agora_brt():
+    return datetime.now(BRT)
+
+
+def _dt(v):
+    if v is None or isinstance(v, datetime):
+        return v.astimezone(BRT) if v else None
+    return datetime.fromisoformat(str(v)).astimezone(BRT)
+
+
+def em_brt(dia, hhmm):
+    """date + "06:30" → datetime com fuso de Brasília."""
+    m = minutos(hhmm)
+    return datetime(dia.year, dia.month, dia.day, m // 60, m % 60, tzinfo=BRT)
+
+
+def janela_do_dia(local, dia):
+    h = (local.get("horarios") or {}).get(str(dia.weekday()))
+    if not h:
+        return None
+    return em_brt(dia, h[0]), em_brt(dia, h[1])
+
+
+def _sobrepoe(a_ini, a_fim, b_ini, b_fim):
+    return a_ini < b_fim and b_ini < a_fim
+
+
+def docas_livres(ocupados, docas, ini, fim):
+    """Docas (1..n) sem nada marcado entre ini e fim. `ocupados` = [(doca, ini, fim)]."""
+    tomadas = {d for d, oi, of in ocupados if _sobrepoe(ini, fim, oi, of)}
+    return [d for d in range(1, int(docas) + 1) if d not in tomadas]
+
+
+def minutos_reservados(ocupados_normais):
+    return sum((of - oi).total_seconds() / 60 for _d, oi, of in ocupados_normais)
+
+
+def janelas(local, regras, dia, duracao, ocupados, agora=None, encaixe=False, ocupados_normais=None):
+    """Horários em que a carga CABE: [{inicio, hora, doca}] em ordem.
+
+    - só dentro do horário de recebimento do dia e nunca no passado;
+    - com uma doca livre durante TODA a descarga (`duracao` minutos);
+    - a FOLGA (% da capacidade do dia) fica para o recebimento: um agendamento normal só entra se o
+      tempo de doca já reservado no dia + esta descarga couber no que sobra tirando a folga.
+      Encaixe (`encaixe=True`) pode usar a folga."""
+    jd = janela_do_dia(local, dia)
+    if not jd:
+        return []
+    abre, fecha = jd
+    passo = timedelta(minutes=int(regras["slot_min"]))
+    dur = timedelta(minutes=int(duracao))
+    if not encaixe:
+        cap = int(local["docas"]) * (fecha - abre).total_seconds() / 60 * (1 - float(regras["folga_pct"]) / 100)
+        if minutos_reservados(ocupados_normais if ocupados_normais is not None else ocupados) + duracao > cap + 1e-6:
+            return []
+    out, t = [], abre
+    while t + dur <= fecha:
+        if agora is None or t >= agora:
+            livres = docas_livres(ocupados, local["docas"], t, t + dur)
+            if livres:
+                out.append({"inicio": t.isoformat(), "hora": t.strftime("%H:%M"), "doca": livres[0]})
+        t += passo
+    return out
+
+
+def transicao(status, acao):
+    """Status novo para a ação da portaria — ou ValueError com a frase para a tela."""
+    t = TRANSICOES.get(acao)
+    if not t:
+        raise ValueError("Ação desconhecida.")
+    if status not in t["de"]:
+        raise ValueError(f"Não dá para \"{acao}\" um caminhão {STATUS.get(status, status).lower()}.")
+    return t["para"], t["campo"]
+
+
+def atrasado_demais(ag, agora, tolerancia_min):
+    """Agendado que passou da tolerância sem chegar vira "não compareceu" (o motivo é automático)."""
+    return ag["status"] == "agendado" and agora > _dt(ag["inicio"]) + timedelta(minutes=int(tolerancia_min))
+
+
+def _min(a, b):
+    a, b = _dt(a), _dt(b)
+    return (b - a).total_seconds() / 60 if a and b else None
+
+
+def medidas(ag, tolerancia_min):
+    """Os números que a portaria mede: espera na fila, tempo de doca, atraso na chegada."""
+    atraso = _min(ag.get("inicio"), ag.get("chegou_em"))
+    return {"espera_min": _min(ag.get("chegou_em"), ag.get("doca_em")),
+            "doca_min": _min(ag.get("doca_em"), ag.get("descarregou_em")),
+            "atraso_min": atraso,
+            "pontual": None if atraso is None else atraso <= int(tolerancia_min)}
+
+
+def _media(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 1) if xs else None
+
+
+def resumo(ags, tolerancia_min):
+    """Painel do dia / período: quantos, quantos pontuais, espera e doca médias, faltas."""
+    ms = [medidas(a, tolerancia_min) for a in ags]
+    vieram = [m for a, m in zip(ags, ms) if a.get("chegou_em")]
+    return {
+        "total": len(ags),
+        "no_patio": sum(1 for a in ags if a["status"] == "chegou"),
+        "na_doca": sum(1 for a in ags if a["status"] == "na_doca"),
+        "descarregados": sum(1 for a in ags if a["status"] in ("descarregado", "liberado")),
+        "aguardando": sum(1 for a in ags if a["status"] == "agendado"),
+        "nao_compareceu": sum(1 for a in ags if a["status"] == "nao_compareceu"),
+        "recusados": sum(1 for a in ags if a["status"] == "recusado"),
+        "pontual_pct": round(100 * sum(1 for m in vieram if m["pontual"]) / len(vieram)) if vieram else None,
+        "espera_media": _media([m["espera_min"] for m in ms]),
+        "doca_media": _media([m["doca_min"] for m in ms]),
+    }
+
+
+def por_fornecedor(ags, tolerancia_min):
+    """Por fornecedor: entregas, % pontual, faltas, recusas, espera e doca médias, doca contra o
+    previsto. É a matéria-prima da nota do fornecedor (fase 4); aqui só os números, abertos."""
+    grupos = {}
+    for a in ags:
+        if a["status"] == "cancelado":
+            continue
+        grupos.setdefault(a["codfornec"], []).append(a)
+    out = []
+    for cod, lista in grupos.items():
+        r = resumo(lista, tolerancia_min)
+        prev = [(_min(a["inicio"], a["fim"]), medidas(a, tolerancia_min)["doca_min"]) for a in lista]
+        acima = [d - p for p, d in prev if p and d is not None]
+        out.append({"codfornec": cod, "fornecedor": lista[0].get("fornecedor"), "agendados": len(lista),
+                    "entregas": sum(1 for a in lista if a.get("chegou_em")),
+                    "pontual_pct": r["pontual_pct"], "faltas": r["nao_compareceu"], "recusas": r["recusados"],
+                    "espera_media": r["espera_media"], "doca_media": r["doca_media"],
+                    "doca_vs_previsto": _media(acima)})
+    out.sort(key=lambda x: (-(x["faltas"] or 0), x["pontual_pct"] if x["pontual_pct"] is not None else 101))
+    return out
+
+
+def validar_carga(d):
+    """{tipo, batida, paletes, volumes, peso, veiculo, obs} vindo da tela."""
+    d = d or {}
+    tipo = d.get("tipo") if d.get("tipo") in TIPOS_CARGA else "seco"
+    batida = bool(d.get("batida"))
+    paletes = _num(d.get("paletes") or 0, 0, 60, "Paletes", inteiro=True)
+    volumes = _num(d.get("volumes") or 0, 0, 20000, "Volumes", inteiro=True)
+    if batida and not volumes and not paletes:
+        raise ValueError("Carga batida: informe os volumes.")
+    if not batida and not paletes:
+        raise ValueError("Informe quantos paletes.")
+    return {"tipo": tipo, "batida": batida, "paletes": paletes, "volumes": volumes,
+            "peso": _num(d.get("peso") or 0, 0, 60000, "Peso (kg)", inteiro=True) or None,
+            "veiculo": (str(d.get("veiculo") or "").strip()[:40] or None)}
+
+
+def placa_limpa(p):
+    p = re.sub(r"[^A-Za-z0-9]", "", str(p or "")).upper()
+    return p[:8] or None

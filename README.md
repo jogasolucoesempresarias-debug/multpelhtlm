@@ -943,7 +943,30 @@ portaria registra o dia. Plano completo fora do repositório (público): `JOGA-N
   (fixo + minutos por palete por tipo; carga batida convertida em paletes e mais lenta). A tela
   mostra a cada número mudado **quantos caminhões cabem** (`/agendamento/api/simular`, a mesma conta
   do servidor) e copia a configuração de uma loja para as outras. Portaria, Agenda e Fornecedores
-  com o estado vazio verdadeiro (as fases 1–2 trazem a agenda, a portaria e o link do fornecedor).
+  com o estado vazio verdadeiro (preenchidas na fase 1).
+- **Fase 1 (feita): agenda interna + portaria.** Tabelas `ag_agendamento` e `ag_evento` (histórico só
+  de inclusão). Hora sempre com fuso, calculada em Brasília com fuso FIXO −03:00 (`core.BRT`: sem
+  horário de verão desde 2019, e o contêiner pode não ter a base de fusos).
+  - **Agenda** (recebimento/gestor): faixa da semana com a ocupação de cada dia, grade docas × horas,
+    "pedidos sem agendamento" (pedido em aberto do ERP que chega em até 7 dias, por fornecedor) e
+    o formulário que só oferece **horários que cabem** (`core.janelas`: expediente, nunca no passado,
+    doca livre a descarga inteira, folga do dia guardada para encaixe).
+  - ⚠️ **Nunca agenda dupla:** a gravação trava o local (`pg_advisory_xact_lock`) e relê o ocupado
+    antes de escolher a doca; o horário é revalidado no servidor. A segunda pessoa recebe 409.
+  - **Portaria** (celular/tablet): cartões na ordem do horário, **um botão por passo** (Chegou →
+    Doca n → Descarregou → Liberar), "Desfazer" em vez de "tem certeza?", recusar com motivo, caminhão
+    sem agendamento (encaixe). **Sem rede**, o toque vale na tela e fica numa fila no aparelho com
+    a HORA DO TOQUE; sai sozinho quando a rede volta. A `chave` de cada toque impede gravar duas
+    vezes (o reenvio de um toque que já entrou não é erro).
+  - Passou da tolerância sem chegar → **"não compareceu" automático** (ao abrir o dia); quem chega
+    atrasado ainda entra.
+  - **Fornecedores:** por fornecedor, % pontual, faltas, recusas, espera e tempo de doca × previsto
+    (a nota de 0 a 100 é a fase 4).
+  - **Demo:** `DEMO_AGENDA=1` + banco com "demo" no nome → `agendamento/demo.py` gera 45 dias de
+    histórico (fornecedores pontuais, que atrasam e que faltam), os próximos 6 dias e o **dia de hoje
+    coerente com a hora em que se abre a tela** (refeito no máximo a cada 30 min enquanto ninguém
+    mexeu no dia). O `--avancar` diário desloca a agenda junto com o resto.
+  - Gate: `tests/test_agendamento_fase1.py`.
 - **Achado de passagem:** numa instância **sem Comercial**, a raiz `/` mandava todo mundo ao
   `/estoque/`, sem olhar a área da pessoa; agora segue o `destino_pos_login()` de quem está logado.
 - **Demo de mercado:** `MODULOS=compras,negociacao,agendamento`; o seed cria `recebimento@` (só o
