@@ -64,6 +64,17 @@
   const horaBR = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
   const qs = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   const unidade = () => (typeof S !== 'undefined' && S.unidade) || '';
+  /* Número digitado do jeito brasileiro: "7,70", "1.234,56" e "60.000" (milhar) — o campo
+     type=number do navegador recusa a vírgula ou lê "60.000" como 60 conforme a máquina. */
+  const num = v => {
+    let t = String(v == null ? '' : v).replace(/[R$\s]/g, '');
+    if (!t) return 0;
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+    const x = parseFloat(t);
+    return isFinite(x) ? x : 0;
+  };
+  const numIn = v => v === '' || v == null || !(+v) ? '' : String(Math.round(+v * 10000) / 10000).replace('.', ',');
 
   async function enviar(url, body, method) {
     const r = await fetch(url, { method: method || 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
@@ -183,20 +194,20 @@
         ${c.papel !== 'comprador' && comps.length > 1 ? `<select id="neg-fcomp" class="fb-control"><option value="">Todos os compradores</option>${comps.map(n => `<option ${F.comp === n ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : ''}
         <input type="text" id="neg-fq" class="search" placeholder="fornecedor, produto ou nº…" value="${esc(F.q)}">
       </div>
-      ${linhas.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr>
-        <th>Fornecedor</th><th>Comprador</th><th>Tipo</th><th class="r">Valor c/ impostos</th>
+      ${linhas.length ? `<div class="tbl-wrap"><table class="neg-tabela neg-lista-t"><thead><tr>
+        <th>Fornecedor</th><th>Situação</th><th>Comprador</th><th>Tipo</th><th class="r">Valor c/ impostos</th>
         <th class="r" title="Custo negociado contra o custo da última compra, nos itens que têm essa referência">Contra a última</th>
-        <th class="r">Margem</th><th>Entrega</th><th>Resposta até</th><th>Situação</th></tr></thead><tbody>
+        <th class="r">Margem</th><th>Entrega</th><th>Resposta até</th></tr></thead><tbody>
         ${linhas.map(n => {
           const vencida = ABERTOS.includes(n.status) && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO();
           return `<tr class="neg-linha" data-id="${n.id}" tabindex="0">
             <td><b>${esc(n.fornecedor)}</b><div class="neg-sub">${esc(n.primeiro || '')}${n.n_itens > 1 ? ` e mais ${n.n_itens - 1}` : ''}</div></td>
+            <td>${badge(n.status)}</td>
             <td>${esc(n.comprador || '—')}</td><td>${esc(n.tipo_rotulo || '')}</td>
             <td class="r num">${R0(n.valor_nf)}</td><td class="r num">${variacaoCusto(n.economia_pct)}</td>
             <td class="r num">${n.margem == null ? '—' : dec(n.margem, 1) + '%'}</td>
             <td>${dataBR(n.entrega_prevista)}</td>
-            <td class="${vencida ? 'neg-ruim' : ''}">${ABERTOS.includes(n.status) ? dataBR(n.prazo_resposta) : '—'}</td>
-            <td>${badge(n.status)}</td></tr>`;
+            <td class="${vencida ? 'neg-ruim' : ''}">${ABERTOS.includes(n.status) ? dataBR(n.prazo_resposta) : '—'}</td></tr>`;
         }).join('')}</tbody></table></div>`
         : `<div class="empty">${L.length ? 'Nenhuma negociação neste filtro.' : (podeRegistrar ? 'Nenhuma negociação ainda. Comece por <b>＋ Nova negociação</b>.' : 'Nenhuma negociação registrada.')}</div>`}`;
     const nova = $('#neg-nova'); if (nova) nova.onclick = () => abrirForm();
@@ -315,6 +326,9 @@
   const SIT_PED = { confirmado: ['Pedido confirmado', 's-fechada'], provavel: ['Pedido provável', 's-conversa'],
     divergente: ['Pedido diferente do negociado', 's-gestor'], aguardando: ['Aguardando o pedido no ERP', 's-fornecedor'],
     sem_pedido: ['Sem pedido no ERP', 's-perdida'] };
+  // na tabela da Conferência o cabeçalho já diz "Pedido no ERP" / "Verba": rótulo curto (cabe em 1024 px)
+  const CURTO_PED = { confirmado: 'Confirmado', provavel: 'Provável', divergente: 'Diferente', aguardando: 'Aguardando', sem_pedido: 'Sem pedido' };
+  const CURTO_VERBA = { lancada: 'Lançada', a_lancar: 'A lançar', vencida: 'Vencida' };
   const SIT_VERBA = { lancada: ['Verba lançada', 's-fechada'], a_lancar: ['Verba a lançar', 's-fornecedor'], vencida: ['Verba vencida e não lançada', 's-gestor'] };
 
   async function pintarErp(n) {
@@ -422,6 +436,10 @@
   // Esc fecha a tela de registro ANTES do handler do Compras (que fecharia o drawer de trás)
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && F && !$('#neg-tela').hidden) { e.stopImmediatePropagation(); fecharForm(); }
+    // Ctrl+Enter salva de qualquer campo (o botão principal decide se vai ao gestor)
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && F && F.dados && !$('#neg-tela').hidden) {
+      const b = $('#nf-salvar'); if (b && !b.disabled) { e.preventDefault(); e.stopImmediatePropagation(); b.click(); }
+    }
   }, true);
 
   async function carregarFornecedor(c) {
@@ -512,7 +530,7 @@
           <th class="r" title="Cobertura depois de chegar esta compra">Fica com</th></tr></thead>
           <tbody id="nf-linhas"></tbody></table></div>
         <div class="neg-campos neg-campos3">
-          <label><span class="neg-lbl">Verba do fornecedor (R$)</span><input type="number" min="0" step="0.01" id="nf-verba" value="${esc(F.verba)}"></label>
+          <label><span class="neg-lbl">Verba do fornecedor (R$)</span><input type="text" inputmode="decimal" id="nf-verba" value="${esc(typeof F.verba === 'number' ? numIn(F.verba) : F.verba)}"></label>
           <label><span class="neg-lbl">Para quê</span><input type="text" id="nf-verba-mot" maxlength="200" placeholder="encarte, rebaixa, ponta de gôndola…" value="${esc(F.verbaMotivo)}"></label>
           <label><span class="neg-lbl">Vencimento da verba</span><input type="date" id="nf-verba-venc" value="${esc(F.verbaVenc)}"></label>
         </div>
@@ -522,6 +540,7 @@
       <aside class="neg-form-dir" id="nf-muda"></aside>
     </div>
     <div class="neg-rodape">
+      <span class="muted neg-mini neg-atalhos">Enter: próximo produto · Ctrl+Enter: salvar · Esc: fechar</span>
       <button class="btn" id="nf-cancelar">Cancelar</button>
       ${c.papel === 'comprador' ? '<button class="btn" id="nf-salvar-aval">Salvar e pedir aval</button>' : ''}
       <button class="btn primary" id="nf-salvar">Salvar</button>
@@ -641,22 +660,34 @@
         <td class="r num">${sugCx > 0 ? `<a href="#" class="nf-usa" data-cod="${p.codprod}" data-cx="${sugCx}" title="Usar a sugestão">${int(sugCx)}${emCx ? ' cx' : ''}</a>` : '—'}</td>
         <td class="r num">${p.custo_ult_ent || p.custo_unit ? money(p.custo_ult_ent || p.custo_unit) : '—'}</td>
         <td class="r num">${p.preco_venda ? money(p.preco_venda) : '—'}</td>
-        <td class="r neg-col-in"><input type="number" min="0" step="${emCx ? '1' : '1'}" class="nf-cx" data-cod="${p.codprod}" value="${cx === '' ? '' : Math.round(cx * 100) / 100}" placeholder="${emCx ? 'cx' : 'un'}"></td>
-        <td class="r neg-col-in"><input type="number" min="0" step="0.0001" class="nf-custo" data-cod="${p.codprod}" value="${x.custo || ''}" placeholder="${p.custo_ult_ent || p.custo_unit ? dec(p.custo_ult_ent || p.custo_unit, 2) : ''}"></td>
+        <td class="r neg-col-in"><input type="text" inputmode="decimal" autocomplete="off" class="nf-cx" data-cod="${p.codprod}" value="${cx === '' ? '' : numIn(cx)}" placeholder="${emCx ? 'cx' : 'un'}"></td>
+        <td class="r neg-col-in"><input type="text" inputmode="decimal" autocomplete="off" class="nf-custo" data-cod="${p.codprod}" value="${numIn(x.custo)}" placeholder="${p.custo_ult_ent || p.custo_unit ? (+(p.custo_ult_ent || p.custo_unit)).toFixed(2).replace('.', ',') : ''}"></td>
         <td class="r num nf-depois" data-cod="${p.codprod}">${depoisTxt(p, x.qt)}</td></tr>`;
     }).join('') || '<tr><td colspan="10" class="empty">Nenhum produto com este filtro.</td></tr>';
     tb.querySelectorAll('.nf-cx').forEach(inp => {
       inp.oninput = () => mudaQt(c, +inp.dataset.cod, inp.value);
-      inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); const t = [...tb.querySelectorAll('.nf-cx')]; const i = t.indexOf(inp); if (t[i + 1]) t[i + 1].focus(); } };
+      inp.onkeydown = proximaLinha(tb, inp);
     });
-    tb.querySelectorAll('.nf-custo').forEach(inp => inp.oninput = () => {
-      const cod = +inp.dataset.cod; F.q[cod] = F.q[cod] || { qt: 0, custo: 0 }; F.q[cod].custo = +inp.value || 0; F.sujo = true; salvarRascunho(); pintarMuda(c);
+    tb.querySelectorAll('.nf-custo').forEach(inp => {
+      inp.oninput = () => {
+        const cod = +inp.dataset.cod; F.q[cod] = F.q[cod] || { qt: 0, custo: 0 }; F.q[cod].custo = num(inp.value); F.sujo = true; salvarRascunho(); pintarMuda(c);
+      };
+      inp.onkeydown = proximaLinha(tb, inp);
     });
     tb.querySelectorAll('.nf-usa').forEach(a => a.onclick = e => {
       e.preventDefault(); const inp = tb.querySelector(`.nf-cx[data-cod="${a.dataset.cod}"]`); inp.value = a.dataset.cx; mudaQt(c, +a.dataset.cod, a.dataset.cx); inp.focus();
     });
     contagem();
   }
+
+  // Enter (em caixas ou custo) → caixas do próximo produto. O Tab segue a ordem natural (caixas → custo → próximo).
+  const proximaLinha = (tb, inp) => e => {
+    if (e.key !== 'Enter' || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    const tr = inp.closest('tr'); let nx = tr && tr.nextElementSibling;
+    while (nx && !nx.querySelector('.nf-cx')) nx = nx.nextElementSibling;
+    if (nx) { const alvo = nx.querySelector('.nf-cx'); alvo.focus(); alvo.select(); }
+  };
 
   function depoisTxt(p, qt) {
     if (!(qt > 0)) return '<span class="muted">—</span>';
@@ -667,12 +698,12 @@
 
   function mudaQt(c, cod, valor) {
     const p = F.dados.itens.find(x => x.codprod === cod); if (!p) return;
-    const fx = fator(p), n = Math.max(0, +valor || 0);
+    const fx = fator(p), n = Math.max(0, num(valor));
     F.q[cod] = F.q[cod] || { qt: 0, custo: 0 };
     F.q[cod].qt = fx > 1 ? n * fx : n;            // gravado SEMPRE em unidades
     if (n > 0 && !F.q[cod].custo) {             // custo começa no da última compra (o comprador ajusta)
       F.q[cod].custo = +(p.custo_ult_ent || p.custo_unit || 0);
-      const ci = document.querySelector(`.nf-custo[data-cod="${cod}"]`); if (ci && F.q[cod].custo) ci.value = F.q[cod].custo;
+      const ci = document.querySelector(`.nf-custo[data-cod="${cod}"]`); if (ci && F.q[cod].custo) ci.value = numIn(F.q[cod].custo);
     }
     F.sujo = true; salvarRascunho();
     const tr = document.querySelector(`#nf-linhas tr[data-cod="${cod}"]`);
@@ -738,7 +769,7 @@
     const body = {
       unidade: unidade(), codfornec: F.codfornec, codcomprador: F.codcomprador, tipo: F.tipo,
       entrega_prevista: F.entrega || null, filial_entrega: F.filial || null, prazo_resposta: F.prazo || null, contrapartida: F.contra, obs: F.obs,
-      verba_valor: F.verba || null, verba_motivo: F.verbaMotivo, verba_vencimento: F.verbaVenc || null,
+      verba_valor: num(F.verba) || null, verba_motivo: F.verbaMotivo, verba_vencimento: F.verbaVenc || null,
       itens, pedir_aval: !!pedirAval,
     };
     const botoes = document.querySelectorAll('.neg-rodape .btn'); botoes.forEach(b => b.disabled = true);
@@ -919,18 +950,18 @@
     return `<div class="panel" id="neg-comps"><h3>Compradores: orçamento do mês e alçada
         ${porComp ? '<button class="btn sm" id="neg-copiar" title="Para quem ainda não tem orçamento neste mês">Copiar orçamento do mês passado</button>' : ''}</h3>
       <div class="neg-padrao"><span>Alçada padrão (quem não tem a sua):</span>
-        <input type="number" min="0" step="1000" id="neg-padrao" value="${p.alcada_padrao || ''}" placeholder="sem alçada padrão">
+        <input type="text" inputmode="decimal" id="neg-padrao" value="${p.alcada_padrao ? int(p.alcada_padrao) : ''}" placeholder="sem alçada padrão">
         <button class="btn sm" id="neg-padrao-ok">Salvar</button>
         <span class="muted neg-mini">Passou da alçada ou do orçamento, a negociação vem para você antes de fechar.${porComp ? '' : ' O orçamento desta empresa é automático: 65% da venda dos últimos 30 dias.'}</span></div>
       <div class="tbl-wrap"><table><thead><tr><th>Comprador</th><th class="r">Orçamento do mês</th><th class="r">Comprado</th>
         <th class="r">Em negociação</th><th class="r">Livre</th><th class="r">Alçada por negociação</th><th>Sem limite</th><th></th></tr></thead><tbody>
         ${p.compradores.map(x => { const o = x.orcamento || {}; return `<tr data-cod="${x.codcomprador}">
           <td><b>${esc(x.comprador)}</b></td>
-          <td class="r">${porComp ? `<input type="number" min="0" step="1000" class="neg-meta" value="${o.meta || ''}" placeholder="sem orçamento">` : `<span class="num">${o.meta ? R0(o.meta) : '—'}</span>`}</td>
+          <td class="r">${porComp ? `<input type="text" inputmode="decimal" class="neg-meta" value="${o.meta ? int(o.meta) : ''}" placeholder="sem orçamento">` : `<span class="num">${o.meta ? R0(o.meta) : '—'}</span>`}</td>
           <td class="r num">${o.meta ? R0((o.comprado || 0) + (o.pendentes || 0)) : '—'}</td>
           <td class="r num">${R0(o.em_negociacao || 0)}</td>
           <td class="r num ${o.livre != null && o.livre < 0 ? 'neg-ruim' : ''}">${o.livre == null ? '—' : R0(o.livre)}</td>
-          <td class="r"><input type="number" min="0" step="1000" class="neg-alc" value="${x.alcada || ''}" placeholder="${p.alcada_padrao ? 'padrão ' + int(p.alcada_padrao) : 'não definida'}"></td>
+          <td class="r"><input type="text" inputmode="decimal" class="neg-alc" value="${x.alcada ? int(x.alcada) : ''}" placeholder="${p.alcada_padrao ? 'padrão ' + int(p.alcada_padrao) : 'não definida'}"></td>
           <td><input type="checkbox" class="neg-sem" ${x.sem_limite ? 'checked' : ''}></td>
           <td><button class="btn sm neg-alc-ok">Salvar</button></td></tr>`; }).join('')}
       </tbody></table></div></div>`;
@@ -939,7 +970,7 @@
   function ligarCompradores(p) {
     const box = $('#neg-comps'); if (!box) return;
     $('#neg-padrao-ok').onclick = async () => {
-      try { await enviar('/negociacao/api/config', { alcada_padrao: $('#neg-padrao').value || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
+      try { await enviar('/negociacao/api/config', { alcada_padrao: num($('#neg-padrao').value) || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
       catch (e) { toast(e.message, true); }
     };
     const cp = $('#neg-copiar');
@@ -951,8 +982,8 @@
       tr.querySelector('.neg-alc-ok').onclick = async () => {
         try {
           const cod = tr.dataset.cod, meta = tr.querySelector('.neg-meta');
-          await enviar('/negociacao/api/compradores/' + cod, { alcada: tr.querySelector('.neg-alc').value || null, sem_limite: tr.querySelector('.neg-sem').checked }, 'PUT');
-          if (meta) await enviar(`/negociacao/api/compradores/${cod}/meta`, { meta: meta.value || 0 }, 'PUT');
+          await enviar('/negociacao/api/compradores/' + cod, { alcada: num(tr.querySelector('.neg-alc').value) || null, sem_limite: tr.querySelector('.neg-sem').checked }, 'PUT');
+          if (meta) await enviar(`/negociacao/api/compradores/${cod}/meta`, { meta: num(meta.value) }, 'PUT');
           NEG.ctx = null; toast('Salvo ✓'); renderPainel();
         } catch (e) { toast(e.message, true); }
       };
@@ -1052,12 +1083,12 @@
     const pintar = () => {
       $('#cot-itens').innerHTML = C.itens.size ? `<table class="neg-cot-itens"><thead><tr><th>Produto</th><th class="r">Caixas</th><th class="r">Unidades</th><th></th></tr></thead><tbody>
         ${[...C.itens.values()].map(it => { const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 0; return `<tr data-cod="${it.codprod}"><td><span class="muted">${it.codprod}</span> ${esc(it.descricao)}<div class="neg-sub">${fx ? 'caixa com ' + int(fx) : 'por unidade'}</div></td>
-          <td class="r"><input type="number" min="0" class="cot-cx" value="${it.cx || ''}" placeholder="${fx ? 'cx' : 'un'}"></td><td class="r num">${int((it.cx || 0) * (fx || 1))}</td>
+          <td class="r"><input type="text" inputmode="decimal" autocomplete="off" class="cot-cx" value="${numIn(it.cx)}" placeholder="${fx ? 'cx' : 'un'}"></td><td class="r num">${int((it.cx || 0) * (fx || 1))}</td>
           <td><a href="#" class="cot-tira" title="Tirar">✕</a></td></tr>`; }).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhum produto ainda.</div>';
       $('#cot-nitens').textContent = C.itens.size || '';
       $('#cot-forns').innerHTML = [...C.forns.values()].map(f => `<span class="neg-chip-f">${esc(f.fornecedor)} <a href="#" data-tira="${f.codfornec}">✕</a></span>`).join('') || '<div class="muted neg-mini">Nenhum fornecedor ainda.</div>';
       $('#cot-nforn').textContent = C.forns.size || '';
-      t.querySelectorAll('.cot-cx').forEach(inp => inp.oninput = () => { const it = C.itens.get(+inp.closest('tr').dataset.cod); it.cx = +inp.value || 0; const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 1; inp.closest('tr').children[2].textContent = int(it.cx * fx); });
+      t.querySelectorAll('.cot-cx').forEach(inp => inp.oninput = () => { const it = C.itens.get(+inp.closest('tr').dataset.cod); it.cx = num(inp.value); const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 1; inp.closest('tr').children[2].textContent = int(it.cx * fx); });
       t.querySelectorAll('.cot-tira').forEach(a => a.onclick = e => { e.preventDefault(); C.itens.delete(+a.closest('tr').dataset.cod); pintar(); });
       t.querySelectorAll('[data-tira]').forEach(a => a.onclick = e => { e.preventDefault(); C.forns.delete(+a.dataset.tira); pintar(); });
     };
@@ -1198,14 +1229,14 @@
           ${kpiSimples('Fechadas sem pedido', int(r.sem_pedido), r.sem_pedido ? 'var(--red)' : null, `${int(r.aguardando)} ainda no prazo`)}
           ${kpiSimples('Verba prometida e não lançada', R0(r.verba_vencida), r.verba_vencida ? 'var(--red)' : null, 'já venceu · ' + R0(r.verba_lancada) + ' lançadas')}
         </div>
-        <div class="panel"><h3>Negociações fechadas</h3>${j.negociacoes.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr>
+        <div class="panel"><h3>Negociações fechadas</h3>${j.negociacoes.length ? `<div class="tbl-wrap"><table class="neg-tabela neg-conf-t"><thead><tr>
           <th>Negociação</th><th>Comprador</th><th class="r">Valor</th><th>Pedido no ERP</th><th>Diferenças</th><th>Verba</th></tr></thead><tbody>
-          ${j.negociacoes.map(l => { const p = l.pedido, [rp, cp] = SIT_PED[p.situacao] || [p.situacao, ''], vv = l.verba;
-            return `<tr class="neg-linha" data-id="${l.id}" tabindex="0"><td><b>${esc(l.fornecedor)}</b><div class="neg-sub">nº ${l.id} · fechada em ${dataBR(l.fechado_em)}</div></td>
+          ${j.negociacoes.map(l => { const p = l.pedido, [rl, cp] = SIT_PED[p.situacao] || [p.situacao, ''], rp = CURTO_PED[p.situacao] || rl, vv = l.verba;
+            return `<tr class="neg-linha" data-id="${l.id}" tabindex="0"><td><b>${esc(l.fornecedor)}</b><div class="neg-sub">nº ${l.id} · fechada em ${dataBR(l.fechado_em)}<span class="neg-so-estreito"> · ${esc(l.comprador || '—')}</span></div></td>
               <td>${esc(l.comprador || '—')}</td><td class="r num">${R0(l.valor_nf)}</td>
-              <td><span class="neg-st ${cp}">${esc(rp)}</span>${p.numped ? `<div class="neg-sub">nº ${p.numped} · ${dataBR(p.data)}</div>` : ''}</td>
+              <td><span class="neg-st ${cp}" title="${esc(rl)}">${esc(rp)}</span>${p.numped ? `<div class="neg-sub">nº ${p.numped} · ${dataBR(p.data)}</div>` : ''}</td>
               <td class="neg-mini">${(p.divergencias || []).map(d => esc(d.texto)).slice(0, 2).join('<br>') || (p.numped && !p.preco_conferido ? '<span class="muted">preço não conferível</span>' : '<span class="muted">—</span>')}</td>
-              <td>${vv.estado ? `<span class="neg-st ${(SIT_VERBA[vv.estado] || [])[1] || ''}">${esc((SIT_VERBA[vv.estado] || [vv.estado])[0])}</span><div class="neg-sub">${R0(l.verba_valor)}</div>` : '<span class="muted">sem verba</span>'}</td></tr>`; }).join('')}
+              <td>${vv.estado ? `<span class="neg-st ${(SIT_VERBA[vv.estado] || [])[1] || ''}" title="${esc((SIT_VERBA[vv.estado] || [vv.estado])[0])}">${esc(CURTO_VERBA[vv.estado] || vv.estado)}</span><div class="neg-sub">${R0(l.verba_valor)}</div>` : '<span class="muted">sem verba</span>'}</td></tr>`; }).join('')}
           </tbody></table></div>` : '<div class="muted neg-mini">Nenhuma negociação fechada no período.</div>'}</div>
         <div class="panel"><h3>Pedidos do ERP sem negociação registrada <span class="muted">últimos 30 dias</span></h3>
           <div class="muted neg-mini" style="margin-bottom:8px">${int(sn.n)} pedidos, ${R0(sn.valor)} com impostos, emitidos no ERP sem uma negociação fechada aqui. É a medida de quanto da compra ainda passa por fora do registro.</div>

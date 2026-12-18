@@ -899,6 +899,20 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
   - Demo: capacidade 3 por filial, domingo fechado, e 4 pedidos em aberto (nº ≥ 950100) num mesmo
     dia para o painel mostrar o dia lotado.
   - Gate: `tests/test_negociacao_fase5.py`.
+- **Fase 6 (acabamento):**
+  - **Número brasileiro** nos campos de dinheiro e quantidade (`num()` no `negociacao.js`: "7,70",
+    "1.234,56", "60.000"). ⚠️ Não voltar a `type=number`: conforme a máquina ele recusa a vírgula ou
+    lê "60.000" como 60. E estilo de campo não pode depender do tipo (foi o que alargou a tabela).
+  - **Teclado**: Enter anda para o próximo produto (caixas e custo), Tab caixas → custo, Ctrl+Enter
+    salva, Esc fecha. Medido: fornecedor + 3 produtos + salvar em 6 s.
+  - **1366 e 1024 px** sem nada vazando da página. Até 1180 px: o formulário esconde "Já pedido",
+    "Últ. custo" (vai no campo de custo) e "Venda"; a lista traz a situação logo depois do fornecedor
+    e esconde tipo, margem e prazo de resposta; a conferência põe o comprador na linha de baixo.
+  - **Módulo desligado** (o papel da Multpel) varrido no navegador: nenhum script, grupo, texto ou
+    requisição do módulo; `/negociacao/*` e `/cotacao/*` em 404. Só o arquivo estático
+    `static/negociacao/negociacao.js` continua servível (código, sem dado; o repositório é público).
+  - **Manual de uso** para comprador e gestor: `docs/MANUAL_NEGOCIACAO.md`.
+  - Gate: `tests/test_negociacao_fase6.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

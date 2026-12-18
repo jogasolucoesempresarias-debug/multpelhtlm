@@ -243,3 +243,26 @@ def test_envio_gigante_e_prazo_longo_sao_recusados(client, erp, entrar):
     r = client.post("/negociacao/api/cotacoes", json={"titulo": "TESTE COT longe", "prazo": (date.today() + timedelta(days=90)).isoformat(),
                                                      "itens": [{"codprod": PROD1, "qt_un": 6}], "fornecedores": [FORN_A]})
     assert r.status_code == 400
+
+
+def test_fornecedor_nao_ganha_cookie_em_nenhum_passo(client, erp, entrar):
+    """Navegador NOVO (sem cookie de ninguém): abrir o link, ler os dados, mandar os preços e o
+    pedido automático do favicon — nenhum desses pode criar sessão (achado no QA da fase 6: o
+    navegador do fornecedor saía com um cookie `session`)."""
+    entrar("cot-c9@teste.local", codcomprador=COMP)
+    _cid, tokens = _criar(client)
+    import server
+    forn = server.app.test_client()
+    d = forn.get(f"/cotacao/{tokens[FORN_A]}/dados").get_json()
+    passos = {
+        "pagina": forn.get(f"/cotacao/{tokens[FORN_A]}"),
+        "dados": forn.get(f"/cotacao/{tokens[FORN_A]}/dados"),
+        "enviar": forn.post(f"/cotacao/{tokens[FORN_A]}",
+                            json={"precos": [{"item_id": i["id"], "preco_un": 5} for i in d["itens"]]}),
+    }
+    com_cookie = {k: r.headers.get("Set-Cookie") for k, r in passos.items() if "Set-Cookie" in r.headers}
+    assert com_cookie == {}, com_cookie
+    # o /favicon.ico é do app inteiro e devolve um cookie de sessão VAZIO a qualquer visita anônima:
+    # as páginas do fornecedor declaram o próprio ícone para o navegador nem pedir
+    assert '<link rel="icon" href="data:,">' in passos["pagina"].get_data(as_text=True)
+    assert '<link rel="icon" href="data:,">' in forn.get("/cotacao/codigo-que-nao-existe").get_data(as_text=True)

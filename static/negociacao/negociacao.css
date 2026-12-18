@@ -92,7 +92,24 @@ html.neg-tela-aberta { overflow: hidden; }
 .neg-itens td:first-child { min-width: 210px; }
 .neg-itens tr.neg-sel td { background: rgba(var(--accent-rgb), .08); }
 .neg-col-in { width: 74px; }
-.neg-itens input[type=number] { width: 68px; text-align: right; padding: 5px 6px; }
+.neg-itens input.nf-cx, .neg-itens input.nf-custo, input.cot-cx { width: 68px; text-align: right; padding: 5px 6px; }
+.neg-so-estreito { display: none; }      /* antes do @media abaixo: a regra de lá precisa vencer */
+/* tablet/notebook pequeno: as colunas de digitar não podem sair da tela. "Últ. custo" já aparece
+   dentro do campo de custo e a margem no painel ao lado; "Já pedido" fica para a tela larga. */
+@media (max-width: 1180px) {
+  .neg-itens th:nth-child(4), .neg-itens td:nth-child(4),
+  .neg-itens th:nth-child(6), .neg-itens td:nth-child(6),
+  .neg-itens th:nth-child(7), .neg-itens td:nth-child(7) { display: none; }
+  .neg-itens td:first-child { min-width: 170px; }
+  /* lista: a situação já vem logo depois do fornecedor; tipo, margem e prazo de resposta ficam na tela larga */
+  .neg-lista-t th:nth-child(4), .neg-lista-t td:nth-child(4),
+  .neg-lista-t th:nth-child(7), .neg-lista-t td:nth-child(7),
+  .neg-lista-t th:nth-child(9), .neg-lista-t td:nth-child(9) { display: none; }
+  .neg-conf-t th:nth-child(2), .neg-conf-t td:nth-child(2) { display: none; }
+  .neg-conf-t td:first-child { white-space: normal; min-width: 175px; max-width: 220px; }
+  .neg-conf-t td:nth-child(5) { white-space: normal; min-width: 140px; max-width: 190px; }
+  .neg-so-estreito { display: inline; }
+}
 /* O botão do chat do Compras fica no canto inferior direito — em cima do "Salvar". */
 html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !important; }
 .drawer.neg-larga.on ~ .ia-fab { display: none !important; }   /* cobriria o "Enviar" da conversa */
@@ -106,6 +123,8 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 .neg-rodape { position: fixed; left: 0; right: 0; bottom: 0; z-index: 66; display: flex; justify-content: flex-end; gap: 10px;
   padding: 12px 28px; background: var(--surface); border-top: 1px solid var(--border); }
 .neg-tela[hidden] ~ .neg-rodape { display: none; }
+.neg-atalhos { margin-right: auto; align-self: center; }
+@media (max-width: 1100px) { .neg-atalhos { display: none; } }
 
 /* painel */
 .neg-duas { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }

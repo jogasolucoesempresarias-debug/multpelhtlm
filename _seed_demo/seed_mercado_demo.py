@@ -171,7 +171,10 @@ def _negociacoes(cur, hoje, refazer=False):
     cur.execute("SELECT count(*) FROM neg_negociacao")
     if cur.fetchone()[0] and not refazer:
         return 0
-    cur.execute("DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item; DELETE FROM neg_negociacao;")
+    # cotações também: o que sobrou de teste (links de fornecedor de mentira) não fica na demo
+    cur.execute("""DELETE FROM neg_cotacao_preco; DELETE FROM neg_cotacao_forn; DELETE FROM neg_cotacao_item;
+                   DELETE FROM neg_cotacao; DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item;
+                   DELETE FROM neg_negociacao;""")
     rng = random.Random(7)
     comps = _compradores(cur)
     cur.execute("SELECT id, nome FROM multpel_users WHERE gestor_compras AND email = %s", (f"gestor@{DOMINIO}",))
