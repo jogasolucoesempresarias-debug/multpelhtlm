@@ -358,3 +358,87 @@ def resultado(negs, ini, fim):
         "taxa_fechamento": round(100.0 * len(fec) / enc, 1) if enc else None,
         "por_comprador": por_comprador,
     }
+
+
+# ═════════════════════════ cotação (fase 3) ═════════════════════════
+PRECO_MAX = 1_000_000.0      # por unidade: acima disso é erro de digitação, não preço
+
+
+def cotacao_aceita_resposta(cot, forn, hoje):
+    """O link ainda recebe preço? Aberta, dentro do prazo (o dia do prazo inteiro vale) e não revogado."""
+    if not cot or not forn or forn.get("revogado_em"):
+        return False
+    prazo = _dia(cot.get("prazo"))
+    return cot.get("status") == "aberta" and prazo is not None and hoje <= prazo
+
+
+def validar_precos(entrada, item_ids):
+    """Preços que chegam do FORNECEDOR (fora do login) → {item_id: preço por unidade ou None}.
+
+    Recusa item que não é da cotação e valor que não é preço (negativo, zero, absurdo, texto).
+    Campo vazio = None (o fornecedor não cota aquele item). Aceita vírgula decimal."""
+    validos = set(item_ids)
+    if not isinstance(entrada, list) or len(entrada) > max(len(validos), 1) * 2:
+        raise ValueError("Envio inválido.")          # lista gigante não é cotação: é abuso
+    out = {}
+    for e in entrada or []:
+        try:
+            iid = int(e.get("item_id"))
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("Item inválido.")
+        if iid not in validos:
+            raise ValueError("Item inválido.")
+        bruto = e.get("preco_un")
+        if bruto in (None, ""):
+            out[iid] = None
+            continue
+        try:
+            preco = float(str(bruto).replace(".", "").replace(",", ".")) if isinstance(bruto, str) and "," in bruto else float(bruto)
+        except (TypeError, ValueError):
+            raise ValueError("Preço inválido.")
+        if not (0 < preco <= PRECO_MAX) or preco != preco:
+            raise ValueError("Preço inválido.")
+        out[iid] = round(preco, 4)
+    return out
+
+
+def comparativo(itens, fornecedores, precos):
+    """Matriz da cotação.
+
+    - por item: preço de cada fornecedor, o MELHOR (menor) e quem;
+    - por fornecedor: total dos itens que cotou e se cotou TODOS (só esses entram em "tudo com um só");
+    - totais: pelo melhor preço de cada item, o "tudo com" mais barato entre quem cotou tudo, e a
+      economia contra a última compra (só nos itens com referência e com preço)."""
+    pf = {}
+    for p in precos:
+        pf.setdefault(p["cot_forn_id"], {})[p["item_id"]] = _f(p["preco_un"])
+    linhas, melhor_total, ref_total, custo_com_ref = [], 0.0, 0.0, 0.0
+    for it in itens:
+        q = _f(it.get("qt_un"))
+        ofertas = {f["id"]: pf.get(f["id"], {}).get(it["id"]) for f in fornecedores}
+        validas = {k: v for k, v in ofertas.items() if v}
+        melhor_id = min(validas, key=validas.get) if validas else None
+        melhor = validas.get(melhor_id)
+        if melhor:
+            melhor_total += q * melhor
+            if _f(it.get("custo_ref")) > 0:
+                ref_total += q * _f(it["custo_ref"])
+                custo_com_ref += q * melhor
+        linhas.append({"item_id": it["id"], "codprod": it["codprod"], "descricao": it.get("descricao"),
+                       "qt_un": q, "qtunitcx": it.get("qtunitcx"), "custo_ref": it.get("custo_ref"),
+                       "ofertas": ofertas, "melhor_forn": melhor_id, "melhor": melhor})
+    por_forn = []
+    for f in fornecedores:
+        meus = pf.get(f["id"], {})
+        total = sum(_f(it.get("qt_un")) * meus[it["id"]] for it in itens if meus.get(it["id"]))
+        por_forn.append({"id": f["id"], "codfornec": f["codfornec"], "fornecedor": f["fornecedor"],
+                         "n_cotados": sum(1 for it in itens if meus.get(it["id"])),
+                         "completo": bool(itens) and all(meus.get(it["id"]) for it in itens),
+                         "total": round(total, 2)})
+    completos = [x for x in por_forn if x["completo"]]
+    tudo_com = min(completos, key=lambda x: x["total"]) if completos else None
+    return {"itens": linhas, "fornecedores": por_forn,
+            "melhor_total": round(melhor_total, 2),
+            "tudo_com": tudo_com,
+            "economia": round(ref_total - custo_com_ref, 2) if ref_total else None,
+            "n_respondidos": sum(1 for f in fornecedores if f.get("respondido_em"))}

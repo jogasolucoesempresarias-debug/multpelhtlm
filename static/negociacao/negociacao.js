@@ -341,7 +341,7 @@
     return {
       id: neg ? neg.id : null, codfornec: neg ? neg.codfornec : null, fornecedor: neg ? neg.fornecedor : '',
       codcomprador: neg ? neg.codcomprador : null, tipo: neg ? neg.tipo : 'regular',
-      entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', prazo: neg ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
+      entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', prazo: neg && neg.id ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
       verba: neg && neg.verba_valor ? neg.verba_valor : '', verbaMotivo: neg ? neg.verba_motivo || '' : '',
       verbaVenc: neg ? (neg.verba_vencimento || '').slice(0, 10) : '', contra: neg ? neg.contrapartida || '' : '', obs: neg ? neg.obs || '' : '',
       q: (neg && neg.itens || []).reduce((m, it) => (m[it.codprod] = { qt: +it.qt_un, custo: +it.custo_un }, m), {}),
@@ -837,9 +837,210 @@
   }
   const kpiSimples = (r, v, cor, sub) => `<div class="card kpi"><div class="k-label">${esc(r)}</div><div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${v}</div>${sub ? `<div class="k-sub">${sub}</div>` : ''}</div>`;
 
-  function renderCotacoes() {
-    $('#v-neg_cotacoes').innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Cotações</h2>
-      <div class="muted">Cotação com link para o fornecedor responder pelo celular — chega na próxima etapa.</div></div></div>`;
+  // ═════════════════════════ COTAÇÕES ═════════════════════════
+  async function renderCotacoes() {
+    const el = $('#v-neg_cotacoes');
+    if (!el.dataset.pronto) el.innerHTML = LOADER;
+    try {
+      const [c, j] = await Promise.all([contexto(), getJSON('/negociacao/api/cotacoes')]);
+      el.dataset.pronto = '1';
+      const L = j.cotacoes || [];
+      el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Cotações</h2>
+          <div class="muted">Mande um link para cada fornecedor: ele responde pelo celular e os preços caem aqui, lado a lado.</div></div>
+          ${c.papel !== 'leitura' ? '<button class="btn primary" id="cot-nova">＋ Nova cotação</button>' : ''}</div>
+        ${L.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr><th>Cotação</th><th>Comprador</th><th>Resposta até</th>
+          <th class="r">Produtos</th><th class="r">Responderam</th><th>Situação</th></tr></thead><tbody>
+          ${L.map(x => `<tr class="neg-linha" data-cot="${x.id}" tabindex="0"><td><b>${esc(x.titulo)}</b><div class="neg-sub">criada em ${dataBR(x.criado_em)}</div></td>
+            <td>${esc(x.comprador || '—')}</td><td class="${x.vencida ? 'neg-ruim' : ''}">${dataBR(x.prazo)}</td>
+            <td class="r num">${int(x.n_itens)}</td><td class="r num">${int(x.n_resp)} de ${int(x.n_forn)}</td>
+            <td>${x.status === 'encerrada' ? '<span class="neg-st s-perdida">Encerrada</span>' : x.vencida ? '<span class="neg-st s-fornecedor">Prazo vencido</span>' : '<span class="neg-st s-conversa">Aberta</span>'}</td></tr>`).join('')}
+          </tbody></table></div>` : `<div class="empty">Nenhuma cotação ainda.${c.papel !== 'leitura' ? ' Comece por <b>＋ Nova cotação</b>.' : ''}</div>`}`;
+      const nv = $('#cot-nova'); if (nv) nv.onclick = () => novaCotacao(c);
+      el.querySelectorAll('[data-cot]').forEach(tr => { tr.onclick = () => abrirCotacao(+tr.dataset.cot); tr.onkeydown = e => { if (e.key === 'Enter') abrirCotacao(+tr.dataset.cot); }; });
+    } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as cotações (${esc(e.message)}).</div>`; }
+  }
+
+  // tela cheia própria das cotações (a de negociação tem o seu estado em F)
+  function telaCot(html) {
+    let t = $('#neg-cot');
+    if (!t) { t = document.createElement('div'); t.id = 'neg-cot'; t.className = 'neg-tela'; document.body.appendChild(t); }
+    t.hidden = false; t.innerHTML = html; document.documentElement.classList.add('neg-tela-aberta');
+    return t;
+  }
+  function fecharCot() { const t = $('#neg-cot'); if (t) { t.hidden = true; t.innerHTML = ''; } document.documentElement.classList.remove('neg-tela-aberta'); }
+  document.addEventListener('keydown', e => { const t = $('#neg-cot'); if (e.key === 'Escape' && t && !t.hidden && !($('#neg-tela') && !$('#neg-tela').hidden)) { e.stopImmediatePropagation(); fecharCot(); } }, true);
+
+  function typeahead(inp, box, buscar, rotulo, escolher) {
+    let timer = null, L = [];
+    inp.oninput = () => {
+      clearTimeout(timer); const q = inp.value.trim();
+      if (q.length < 2) { box.innerHTML = ''; return; }
+      timer = setTimeout(async () => {
+        L = await buscar(q).catch(() => []);
+        box.innerHTML = L.length ? L.map((x, i) => `<div class="neg-sug ${i === 0 ? 'on' : ''}" data-i="${i}">${rotulo(x)}</div>`).join('') : '<div class="neg-sug muted">Nada encontrado.</div>';
+        box.querySelectorAll('[data-i]').forEach(d => d.onclick = () => { escolher(L[+d.dataset.i]); inp.value = ''; box.innerHTML = ''; inp.focus(); });
+      }, 220);
+    };
+    inp.onkeydown = e => {
+      const it = [...box.querySelectorAll('[data-i]')]; if (!it.length) return;
+      let i = it.findIndex(x => x.classList.contains('on'));
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); i = (i + (e.key === 'ArrowDown' ? 1 : it.length - 1)) % it.length; it.forEach((x, k) => x.classList.toggle('on', k === i)); }
+      if (e.key === 'Enter' && i >= 0) { e.preventDefault(); escolher(L[+it[i].dataset.i]); inp.value = ''; box.innerHTML = ''; }
+    };
+  }
+
+  function novaCotacao(c) {
+    const C = { itens: new Map(), forns: new Map() };
+    const t = telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">Nova cotação</h2>
+        <div class="muted">Escolha os produtos e os fornecedores. Cada fornecedor recebe um link próprio e só vê os produtos e as quantidades.</div></div>
+        <button class="btn" id="cot-fechar">✕ Fechar</button></div>
+      <div class="neg-cot-form">
+        <div class="neg-campos">
+          <label><span class="neg-lbl">Nome da cotação</span><input type="text" id="cot-titulo" maxlength="120" value="Cotação de ${dataBR(hojeISO())}"></label>
+          <label><span class="neg-lbl">Resposta até</span><input type="date" id="cot-prazo" value="${maisDias(2)}" min="${hojeISO()}"></label>
+          <label><span class="neg-lbl">Recado para o fornecedor (opcional)</span><input type="text" id="cot-obs" maxlength="500" placeholder="ex.: preço com entrega no CD"></label>
+        </div>
+        <div class="neg-duas">
+          <div class="panel"><h3>Produtos <span class="muted" id="cot-nitens"></span></h3>
+            <div class="neg-busca-l"><input type="text" id="cot-prod" class="search" placeholder="buscar produto por nome ou código…" autocomplete="off"><div id="cot-prod-res" class="neg-sugestoes"></div></div>
+            <div class="neg-busca-l"><input type="text" id="cot-sugforn" class="search" placeholder="ou puxar as sugestões de compra de um fornecedor…" autocomplete="off"><div id="cot-sugforn-res" class="neg-sugestoes"></div></div>
+            <div id="cot-itens"></div></div>
+          <div class="panel"><h3>Fornecedores que vão cotar <span class="muted" id="cot-nforn"></span></h3>
+            <div class="neg-busca-l"><input type="text" id="cot-forn" class="search" placeholder="buscar fornecedor…" autocomplete="off"><div id="cot-forn-res" class="neg-sugestoes"></div></div>
+            <div id="cot-forns" class="neg-chips-forn"></div></div>
+        </div>
+      </div>
+      <div class="neg-rodape"><button class="btn" id="cot-cancelar">Cancelar</button><button class="btn primary" id="cot-criar">Criar e gerar os links</button></div>`);
+    const pintar = () => {
+      $('#cot-itens').innerHTML = C.itens.size ? `<table class="neg-cot-itens"><thead><tr><th>Produto</th><th class="r">Caixas</th><th class="r">Unidades</th><th></th></tr></thead><tbody>
+        ${[...C.itens.values()].map(it => { const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 0; return `<tr data-cod="${it.codprod}"><td><span class="muted">${it.codprod}</span> ${esc(it.descricao)}<div class="neg-sub">${fx ? 'caixa com ' + int(fx) : 'por unidade'}</div></td>
+          <td class="r"><input type="number" min="0" class="cot-cx" value="${it.cx || ''}" placeholder="${fx ? 'cx' : 'un'}"></td><td class="r num">${int((it.cx || 0) * (fx || 1))}</td>
+          <td><a href="#" class="cot-tira" title="Tirar">✕</a></td></tr>`; }).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhum produto ainda.</div>';
+      $('#cot-nitens').textContent = C.itens.size || '';
+      $('#cot-forns').innerHTML = [...C.forns.values()].map(f => `<span class="neg-chip-f">${esc(f.fornecedor)} <a href="#" data-tira="${f.codfornec}">✕</a></span>`).join('') || '<div class="muted neg-mini">Nenhum fornecedor ainda.</div>';
+      $('#cot-nforn').textContent = C.forns.size || '';
+      t.querySelectorAll('.cot-cx').forEach(inp => inp.oninput = () => { const it = C.itens.get(+inp.closest('tr').dataset.cod); it.cx = +inp.value || 0; const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 1; inp.closest('tr').children[2].textContent = int(it.cx * fx); });
+      t.querySelectorAll('.cot-tira').forEach(a => a.onclick = e => { e.preventDefault(); C.itens.delete(+a.closest('tr').dataset.cod); pintar(); });
+      t.querySelectorAll('[data-tira]').forEach(a => a.onclick = e => { e.preventDefault(); C.forns.delete(+a.dataset.tira); pintar(); });
+    };
+    typeahead($('#cot-prod'), $('#cot-prod-res'), async q => (await getJSON('/estoque/api/busca?' + qs({ q }))).produtos || [],
+      x => `<b>${esc(x.descricao)}</b> <span class="muted">· ${x.codprod}</span>`,
+      x => { if (!C.itens.has(x.codprod)) C.itens.set(x.codprod, { codprod: x.codprod, descricao: x.descricao, qtunitcx: x.qtunitcx, cx: 0 }); pintar(); });
+    typeahead($('#cot-sugforn'), $('#cot-sugforn-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
+      x => `<b>${esc(x.fornecedor)}</b> <span class="muted">· sugestões de compra</span>`,
+      async x => {
+        try {
+          const j = await getJSON(`/negociacao/api/fornecedor/${x.codfornec}?${qs({ unidade: unidade() })}`);
+          const sug = j.itens.filter(p => (p.sugestao_compra || 0) > 0);
+          sug.forEach(p => { if (!C.itens.has(p.codprod)) C.itens.set(p.codprod, { codprod: p.codprod, descricao: p.descricao, qtunitcx: fator(p), cx: fator(p) > 1 ? (p.sugestao_cx || Math.ceil(p.sugestao_compra / fator(p))) : p.sugestao_compra }); });
+          toast(sug.length ? `${sug.length} produtos com sugestão de compra adicionados` : 'Este fornecedor não tem sugestão de compra agora.', !sug.length);
+          pintar();
+        } catch (e) { toast(e.message, true); }
+      });
+    typeahead($('#cot-forn'), $('#cot-forn-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
+      x => `<b>${esc(x.fornecedor)}</b> <span class="muted">· ${x.codfornec}</span>`,
+      x => { C.forns.set(x.codfornec, x); pintar(); });
+    pintar();
+    $('#cot-fechar').onclick = $('#cot-cancelar').onclick = () => { if (!C.itens.size || confirm('Sair sem criar a cotação?')) fecharCot(); };
+    $('#cot-criar').onclick = async () => {
+      const itens = [...C.itens.values()].filter(it => it.cx > 0).map(it => ({ codprod: it.codprod, qt_un: it.cx * (+it.qtunitcx > 1 ? +it.qtunitcx : 1) }));
+      if (!itens.length) { toast('Digite as caixas de ao menos um produto.', true); return; }
+      if (!C.forns.size) { toast('Escolha ao menos um fornecedor.', true); return; }
+      const b = $('#cot-criar'); b.disabled = true;
+      try {
+        const r = await enviar('/negociacao/api/cotacoes', { titulo: $('#cot-titulo').value, prazo: $('#cot-prazo').value, obs: $('#cot-obs').value,
+          unidade: unidade(), itens, fornecedores: [...C.forns.keys()] });
+        $('#v-neg_cotacoes').dataset.pronto = '';
+        mostrarLinks(r.links, $('#cot-titulo').value, $('#cot-prazo').value, () => abrirCotacao(r.id));
+      } catch (e) { toast(e.message, true); b.disabled = false; }
+    };
+  }
+
+  /* Os links aparecem UMA vez: o banco guarda só o hash do código. Depois, só gerando um novo. */
+  function mostrarLinks(links, titulo, prazo, depois) {
+    const msg = l => `Olá! Segue a cotação "${titulo}". Responda até ${dataBR(prazo)} por este link: ${l.url}`;
+    openModal(`<h3>Links da cotação</h3>
+      <div class="neg-alerta">Envie agora. Por segurança, o link não fica visível depois — se precisar, gere um novo (o antigo para de funcionar).</div>
+      ${links.map((l, i) => `<div class="neg-link-l"><div><b>${esc(l.fornecedor)}</b><div class="neg-sub neg-url">${esc(l.url)}</div></div>
+        <div class="neg-link-b"><button class="btn sm" data-copia="${i}">Copiar</button><a class="btn sm" target="_blank" rel="noopener noreferrer" href="https://wa.me/?text=${encodeURIComponent(msg(l))}">WhatsApp</a></div></div>`).join('')}
+      <div class="m-acts"><button class="btn primary" id="m-ok">Pronto</button></div>`, true);
+    document.querySelectorAll('[data-copia]').forEach(b => b.onclick = async () => {
+      const l = links[+b.dataset.copia];
+      try { await navigator.clipboard.writeText(msg(l)); toast('Copiado ✓'); } catch (e) { prompt('Copie o texto:', msg(l)); }
+    });
+    $('#m-ok').onclick = () => { closeModal(); if (depois) depois(); };
+  }
+
+  async function abrirCotacao(id) {
+    const c = await contexto();
+    telaCot(LOADER);
+    let j;
+    try { j = await getJSON('/negociacao/api/cotacoes/' + id); }
+    catch (e) { telaCot(`<div class="empty">${esc(e.message)}</div><div class="neg-rodape"><button class="btn" onclick="this.closest('.neg-tela').hidden=true">Fechar</button></div>`); return; }
+    const k = j.cotacao, m = j.comparativo, F2 = j.fornecedores, mexe = j.pode_mexer && j.aberta;
+    const colF = m.fornecedores;
+    const situ = f => f.revogado_em ? '<span class="neg-st s-perdida">link cancelado</span>' : f.respondido_em ? `<span class="neg-st s-fechada">respondeu ${dataBR(f.respondido_em)}</span>` : f.aberto_em ? '<span class="neg-st s-fornecedor">abriu, sem resposta</span>' : '<span class="neg-st">não abriu</span>';
+    const t = telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${esc(k.titulo)}</h2>
+        <div class="muted">${esc(k.comprador || '—')} · resposta até ${dataBR(k.prazo)} · ${j.aberta ? 'aberta' : 'encerrada'}${k.obs ? ' · ' + esc(k.obs) : ''}</div></div>
+        <div style="display:flex;gap:8px">${mexe ? '<button class="btn" id="cot-encerrar">Encerrar</button>' : ''}<button class="btn" id="cot-fechar">✕ Fechar</button></div></div>
+      <div class="kpi-grid">
+        ${kpiSimples('Pelo melhor preço de cada item', m.melhor_total ? R0(m.melhor_total) : '—')}
+        ${kpiSimples(m.tudo_com ? 'Tudo com ' + m.tudo_com.fornecedor : 'Tudo com um só', m.tudo_com ? R0(m.tudo_com.total) : '—', null, m.tudo_com ? '' : 'ninguém cotou todos os itens ainda')}
+        ${kpiSimples('Contra a última compra', m.economia == null ? '—' : (m.economia >= 0 ? 'economia de ' + R0(m.economia) : R0(-m.economia) + ' a mais'), m.economia > 0 ? 'var(--green)' : null)}
+        ${kpiSimples('Responderam', `${int(m.n_respondidos)} de ${int(F2.length)}`)}
+      </div>
+      <div class="panel"><h3>Preços por unidade</h3><div class="tbl-wrap"><table class="neg-cot-mat"><thead><tr><th>Produto</th><th class="r">Unidades</th><th class="r">Última compra</th>
+        ${colF.map(f => `<th class="r">${esc(f.fornecedor)}</th>`).join('')}<th></th></tr></thead><tbody>
+        ${m.itens.map(l => `<tr><td><span class="muted">${l.codprod}</span> ${esc(l.descricao || '')}</td><td class="r num">${int(l.qt_un)}</td><td class="r num muted">${l.custo_ref ? money(l.custo_ref) : '—'}</td>
+          ${colF.map(f => { const v = l.ofertas[f.id]; return `<td class="r num ${v && f.id === l.melhor_forn ? 'neg-melhor' : ''}">${v ? money(v) : '<span class="muted">—</span>'}</td>`; }).join('')}
+          <td class="r">${l.melhor_forn && c.papel !== 'leitura' ? `<button class="btn sm" data-neg-item="${l.item_id}">Negociar</button>` : ''}</td></tr>`).join('')}
+        <tr class="neg-cot-tot"><td colspan="3"><b>Total</b> <span class="muted">(só os itens cotados)</span></td>${colF.map(f => `<td class="r num"><b>${f.total ? R0(f.total) : '—'}</b><div class="neg-sub">${f.n_cotados} de ${m.itens.length}</div></td>`).join('')}<td></td></tr>
+      </tbody></table></div></div>
+      <div class="panel"><h3>Fornecedores</h3>
+        ${F2.map(f => { const pf = colF.find(x => x.id === f.id) || {}; return `<div class="neg-cot-f" data-fid="${f.id}">
+          <div><b>${esc(f.fornecedor)}</b> ${situ(f)}<div class="neg-sub">${[f.prazo_dias != null ? 'entrega em ' + f.prazo_dias + ' dias' : '', f.obs ? esc(f.obs) : '', f.origem === 'comprador' ? 'preço digitado pelo comprador' : ''].filter(Boolean).join(' · ')}</div></div>
+          <div class="neg-link-b">${pf.n_cotados && c.papel !== 'leitura' ? '<button class="btn sm primary" data-neg-forn>Negociar com ele</button>' : ''}
+            ${mexe ? `<button class="btn sm" data-digitar>Digitar preços</button><button class="btn sm" data-link>Novo link</button>${f.revogado_em ? '' : '<button class="btn sm" data-revogar>Cancelar link</button>'}` : ''}</div>
+          <div class="neg-digitar" hidden></div></div>`; }).join('')}
+        ${mexe ? '<div class="neg-busca-l" style="margin-top:12px"><input type="text" id="cot-addf" class="search" placeholder="adicionar fornecedor…" autocomplete="off"><div id="cot-addf-res" class="neg-sugestoes"></div></div>' : ''}
+      </div>
+      <div class="neg-rodape"><button class="btn" id="cot-fechar2">Fechar</button></div>`);
+    const recarregar = () => { $('#v-neg_cotacoes').dataset.pronto = ''; abrirCotacao(id); };
+    $('#cot-fechar').onclick = $('#cot-fechar2').onclick = () => { fecharCot(); renderCotacoes(); };
+    const en = $('#cot-encerrar'); if (en) en.onclick = async () => { if (!confirm('Encerrar a cotação? Os links param de aceitar preço.')) return; try { await enviar(`/negociacao/api/cotacoes/${id}/encerrar`, {}); recarregar(); } catch (e) { toast(e.message, true); } };
+    const itemPorId = new Map(m.itens.map(l => [l.item_id, l]));
+    const negociar = (forn, linhas) => {
+      fecharCot();
+      abrirForm({ codfornec: forn.codfornec, fornecedor: forn.fornecedor, tipo: 'cotacao',
+        itens: linhas.map(l => ({ codprod: l.codprod, descricao: l.descricao, qt_un: l.qt_un, custo_un: l.ofertas[forn.id], qtunitcx: l.qtunitcx, custo_ref: l.custo_ref })) });
+    };
+    t.querySelectorAll('[data-neg-item]').forEach(b => b.onclick = () => { const l = itemPorId.get(+b.dataset.negItem); const f = colF.find(x => x.id === l.melhor_forn); negociar(f, [l]); });
+    t.querySelectorAll('.neg-cot-f').forEach(box => {
+      const fid = +box.dataset.fid, f = colF.find(x => x.id === fid), fr = F2.find(x => x.id === fid);
+      const nf = box.querySelector('[data-neg-forn]'); if (nf) nf.onclick = () => negociar(f, m.itens.filter(l => l.ofertas[fid]));
+      const lk = box.querySelector('[data-link]'); if (lk) lk.onclick = async () => {
+        if (!confirm('Gerar um link novo? O link anterior deste fornecedor para de funcionar.')) return;
+        try { const r = await enviar(`/negociacao/api/cotacoes/${id}/fornecedores/${fid}/link`, {}); mostrarLinks([{ fornecedor: fr.fornecedor, url: r.url }], k.titulo, k.prazo, recarregar); } catch (e) { toast(e.message, true); }
+      };
+      const rv = box.querySelector('[data-revogar]'); if (rv) rv.onclick = async () => {
+        if (!confirm('Cancelar o link deste fornecedor? Ele não consegue mais responder.')) return;
+        try { await enviar(`/negociacao/api/cotacoes/${id}/fornecedores/${fid}/revogar`, {}); recarregar(); } catch (e) { toast(e.message, true); }
+      };
+      const dg = box.querySelector('[data-digitar]'); if (dg) dg.onclick = () => {
+        const d = box.querySelector('.neg-digitar'); d.hidden = !d.hidden;
+        d.innerHTML = `<div class="neg-mini muted">Preço por unidade recebido por WhatsApp ou telefone (vazio = não cotou):</div>
+          ${m.itens.map(l => `<label class="neg-dig-l"><span>${esc(l.descricao || l.codprod)}</span><input type="text" inputmode="decimal" data-item="${l.item_id}" value="${l.ofertas[fid] ? String(l.ofertas[fid]).replace('.', ',') : ''}"></label>`).join('')}
+          <button class="btn sm primary" data-salvar>Salvar preços</button>`;
+        d.querySelector('[data-salvar]').onclick = async () => {
+          const precos = [...d.querySelectorAll('[data-item]')].map(i => ({ item_id: +i.dataset.item, preco_un: i.value.trim() || null }));
+          try { await enviar(`/negociacao/api/cotacoes/${id}/fornecedores/${fid}/precos`, { precos }); toast('Preços salvos ✓'); recarregar(); } catch (e) { toast(e.message, true); }
+        };
+      };
+    });
+    const ad = $('#cot-addf');
+    if (ad) typeahead(ad, $('#cot-addf-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
+      x => `<b>${esc(x.fornecedor)}</b> <span class="muted">· ${x.codfornec}</span>`,
+      async x => { try { const r = await enviar(`/negociacao/api/cotacoes/${id}/fornecedores`, { codfornec: x.codfornec }); mostrarLinks([{ fornecedor: x.fornecedor, url: r.url }], k.titulo, k.prazo, recarregar); } catch (e) { toast(e.message, true); } });
   }
 
   window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes };

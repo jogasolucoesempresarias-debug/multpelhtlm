@@ -6,3 +6,4 @@ nenhuma requisição chega aqui. O `server.py` registra o blueprint e anexa a gu
 área Compras; este pacote não importa o `server` (mesma regra do `estoque/`).
 """
 from .routes import bp, ligado  # noqa: F401
+from .publico import bp_publico  # noqa: F401

@@ -73,6 +73,9 @@ app.config.update(
 def _sessao_expira():
     """Antes a sessão não expirava nunca. Passa a durar 12h, renovando a cada uso — quem está
     trabalhando não é deslogado, quem esqueceu o navegador aberto perde a sessão."""
+    # A página pública da cotação (fornecedor, sem login) não cria sessão nem grava cookie.
+    if request.path.startswith('/cotacao/'):
+        return
     session.permanent = True
 
 
@@ -345,13 +348,16 @@ else:
 # do Compras: login + área `compras`. ⚠️ Import TOLERANTE A FALHA, como o do Agente de IA: um erro
 # no módulo opcional não pode derrubar o boot do app inteiro — numa instância que nem o usa.
 try:
-    from negociacao import bp as negociacao_bp
+    from negociacao import bp as negociacao_bp, bp_publico as cotacao_publica_bp
 except Exception as _e_neg:                                        # noqa: BLE001
-    negociacao_bp = None
+    negociacao_bp = cotacao_publica_bp = None
     print(f"[MODULOS] Negociação indisponível ({_e_neg}) — /negociacao responde 404.")
 if negociacao_bp is not None:
     negociacao_bp.before_request(_guard_estoque)
     app.register_blueprint(negociacao_bp)
+    # Página PÚBLICA da cotação (o fornecedor responde sem login). SEM a guarda de login, de
+    # propósito: quem protege é o código do link + a guarda própria (negociacao/publico.py).
+    app.register_blueprint(cotacao_publica_bp)
 
 
 # ── Guarda de módulo do Comercial ──
@@ -399,7 +405,8 @@ def _guard_comercial():
     """
     p = request.path
     # /negociacao é parte do Compras: quem guarda é o blueprint dele (módulo + login + área).
-    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao')):
+    # /cotacao/<código> é a página pública do fornecedor: guarda própria (negociacao/publico.py).
+    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao', '/cotacao/')):
         return
 
     # 1) Módulo não contratado nesta instância

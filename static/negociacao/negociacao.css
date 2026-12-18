@@ -154,6 +154,32 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 .neg-tab-res .r { text-align: right; }
 .neg-meta { width: 130px; text-align: right; }
 
+/* cotação (fase 3) */
+.neg-cot-form .neg-campos { grid-template-columns: 1.4fr 1fr 1.6fr; }
+.neg-busca-l { position: relative; margin-bottom: 8px; }
+.neg-busca-l .search { width: 100%; }
+.neg-busca-l .neg-sugestoes { position: absolute; left: 0; right: 0; z-index: 5; max-height: 280px; overflow-y: auto; box-shadow: 0 10px 30px rgba(var(--sombra-rgb), .35); }
+.neg-cot-itens { width: 100%; font-size: .8rem; margin-top: 6px; }
+.neg-cot-itens td, .neg-cot-itens th { padding: 6px; }
+.neg-cot-itens .r { text-align: right; }
+.neg-cot-itens input { width: 70px; text-align: right; }
+.neg-chips-forn { display: flex; flex-wrap: wrap; gap: 6px; }
+.neg-chip-f { background: rgba(var(--accent-rgb), .12); color: var(--text); border-radius: 20px; padding: 4px 10px; font-size: .78rem; }
+.neg-chip-f a { color: var(--text-dim); margin-left: 4px; text-decoration: none; }
+.neg-link-l { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--border); }
+.neg-link-b { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.neg-url { word-break: break-all; font-family: ui-monospace, monospace; }
+.neg-cot-mat td, .neg-cot-mat th { padding: 7px 8px; font-size: .78rem; }
+.neg-cot-mat .r { text-align: right; }
+.neg-cot-mat td.neg-melhor { background: rgba(var(--green-rgb), .14); color: var(--green); font-weight: 700; }
+.neg-cot-tot td { border-top: 2px solid var(--border); }
+.neg-cot-f { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 14px; padding: 10px 0; border-top: 1px solid var(--border); font-size: .82rem; }
+.neg-cot-f:first-of-type { border-top: 0; }
+.neg-digitar { grid-column: 1 / -1; background: var(--surface2); border-radius: 9px; padding: 10px; }
+.neg-digitar[hidden] { display: none; }
+.neg-dig-l { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin: 6px 0; font-size: .78rem; }
+.neg-dig-l input { width: 110px; text-align: right; }
+
 @media (max-width: 1100px) {
   .neg-form { grid-template-columns: minmax(0, 1fr); }
   .neg-form-dir { position: static; }

@@ -839,6 +839,27 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     sênior e um novato) e 26 negociações com história; `--avancar` desloca as datas no job diário
     da demo (`server._avancar_demo`, só com o módulo ligado) para o painel "deste mês" não esvaziar.
   - Gate: `tests/test_negociacao_fase2.py`.
+- **Fase 3 (cotação com link para o fornecedor):**
+  - O comprador monta a cotação (produtos por busca ou pelas sugestões de compra de um fornecedor,
+    quantidade em caixas → gravada em unidades, prazo até 60 dias) e escolhe os fornecedores; cada
+    um recebe **um link próprio** (`/cotacao/<código>`), mostrado UMA vez com Copiar/WhatsApp.
+    Comparativo lado a lado (melhor por item em verde, "tudo com um só", economia contra a última
+    compra) e **"Negociar"** abre a negociação já preenchida com o preço cotado.
+  - ⚠️ **A página do fornecedor é a ÚNICA porta sem login do sistema** (`negociacao/publico.py`,
+    página autocontida `negociacao/cotacao.html`):
+    - código de 192 bits; o banco guarda só o **hash** (link novo = código novo, o antigo morre;
+      cancelar zera o hash);
+    - o fornecedor vê **só** descrição e quantidade — nada de custo, estoque, preço de venda, código
+      interno ou outro fornecedor (gate procura essas palavras na resposta);
+    - preço só até o fim do dia do prazo, só para itens da cotação, valor válido e lista de tamanho
+      razoável (`core.validar_precos`); prazo da cotação no máximo 60 dias;
+    - limite por IP usando o **último** item do `X-Forwarded-For` (o que o Traefik acrescenta; o
+      primeiro é inventável pelo cliente); `no-store`, `noindex`, `no-referrer` (o código vai na
+      URL), `X-Frame-Options: DENY`, CSP; **não cria sessão nem grava cookie** (`server._sessao_expira`
+      pula `/cotacao/`);
+    - `/cotacao/` é rota neutra na guarda do Comercial e fica FORA da guarda de login do módulo.
+  - O comprador pode **digitar** o preço recebido por fora (WhatsApp/telefone) — fica marcado.
+  - Gate: `tests/test_negociacao_fase3.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

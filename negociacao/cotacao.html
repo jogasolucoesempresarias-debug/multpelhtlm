@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Cotação de preços</title>
+<!--
+  Página PÚBLICA da cotação (o fornecedor abre pelo link, sem login). Autocontida de propósito:
+  CSS e JS inline, nada do painel — quem abre é de fora e no celular. Mostra só o que o fornecedor
+  precisa para cotar (o que é e quanto); quem decide o que vem é o servidor (negociacao/publico.py).
+-->
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb;
+          --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding: 0 0 calc(96px + env(safe-area-inset-bottom)); }
+  header { background: var(--card); border-bottom: 1px solid var(--linha); padding: 18px 18px 14px; }
+  .empresa { font-size: .8rem; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
+  h1 { font-size: 1.25rem; margin: 4px 0 6px; }
+  .meta { font-size: .9rem; color: var(--suave); }
+  main { max-width: 720px; margin: 0 auto; padding: 14px; }
+  .aviso { border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; font-size: .92rem; }
+  .aviso.ok { background: var(--ok-fundo); color: var(--ok); }
+  .aviso.erro { background: var(--erro-fundo); color: var(--erro); }
+  .item { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+  .item .nome { font-weight: 600; }
+  .item .qt { color: var(--suave); font-size: .88rem; margin: 2px 0 10px; }
+  .preco { display: flex; align-items: center; gap: 10px; }
+  .preco label { font-size: .85rem; color: var(--suave); white-space: nowrap; }
+  .preco input { flex: 1; min-width: 0; font-size: 1.1rem; padding: 11px 12px; border: 1px solid #c8cdd5; border-radius: 10px; text-align: right; }
+  .preco input:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
+  .conta { font-size: .82rem; color: var(--suave); margin-top: 6px; min-height: 1.1em; }
+  .extra { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; margin-top: 6px; }
+  .extra label { display: block; font-size: .85rem; color: var(--suave); margin: 0 0 4px; }
+  .extra input, .extra textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid #c8cdd5; border-radius: 10px; margin-bottom: 12px; }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--linha);
+           padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  footer .dentro { max-width: 720px; margin: 0 auto; display: flex; gap: 12px; align-items: center; }
+  footer .total { flex: 1; font-size: .9rem; color: var(--suave); }
+  footer .total b { color: var(--texto); font-size: 1.05rem; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; }
+  button:disabled { opacity: .5; }
+  .vazio { text-align: center; color: var(--suave); padding: 40px 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="empresa" id="empresa">&nbsp;</div>
+  <h1 id="titulo">Cotação de preços</h1>
+  <div class="meta" id="meta">Carregando…</div>
+</header>
+<main>
+  <div id="aviso"></div>
+  <div id="itens"><div class="vazio">Carregando…</div></div>
+  <div class="extra" id="extra" hidden>
+    <label for="prazo">Prazo de entrega (dias corridos)</label>
+    <input id="prazo" type="number" inputmode="numeric" min="0" max="365" placeholder="ex.: 7">
+    <label for="obs">Observação (condição de pagamento, validade do preço…)</label>
+    <textarea id="obs" rows="2" maxlength="500"></textarea>
+  </div>
+</main>
+<footer id="rodape" hidden>
+  <div class="dentro">
+    <div class="total">Total cotado<br><b id="total">R$ 0,00</b></div>
+    <button id="enviar">Enviar preços</button>
+  </div>
+</footer>
+<script>
+'use strict';
+(function () {
+  const token = location.pathname.split('/').filter(Boolean)[1] || '';
+  const base = '/cotacao/' + encodeURIComponent(token);
+  const $ = s => document.querySelector(s);
+  const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const brl = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const num = v => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  const dataBR = s => { if (!s) return ''; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
+  const lerPreco = t => { t = (t || '').trim(); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); const v = Number(t); return isFinite(v) && v > 0 ? v : NaN; };
+  let D = null;
+
+  function aviso(tipo, texto) { $('#aviso').innerHTML = texto ? `<div class="aviso ${tipo}">${texto}</div>` : ''; }
+
+  function totais() {
+    let t = 0;
+    D.itens.forEach(it => {
+      const v = lerPreco($('#p' + it.id).value), cx = Number(it.qtunitcx) > 1 ? Number(it.qtunitcx) : null;
+      $('#c' + it.id).textContent = v > 0 ? `${brl(v * it.qt_un)} no total${cx ? ' · ' + brl(v * cx) + ' por caixa' : ''}` : (Number.isNaN(v) ? 'Preço inválido' : '');
+      if (v > 0) t += v * it.qt_un;
+    });
+    $('#total').textContent = brl(t);
+  }
+
+  async function carregar() {
+    let r;
+    try { r = await fetch(base + '/dados', { cache: 'no-store' }); } catch (e) { $('#meta').textContent = 'Sem conexão. Tente de novo.'; return; }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { $('#meta').textContent = j.error || 'Link inválido.'; $('#itens').innerHTML = ''; return; }
+    D = j;
+    $('#empresa').textContent = j.empresa;
+    $('#titulo').textContent = j.titulo;
+    $('#meta').innerHTML = `Para <b>${esc(j.fornecedor || '')}</b> · responda até <b>${dataBR(j.prazo)}</b>${j.comprador ? ' · comprador ' + esc(j.comprador) : ''}`;
+    if (j.obs_cotacao) aviso('', esc(j.obs_cotacao));
+    $('#itens').innerHTML = j.itens.map(it => {
+      const cx = Number(it.qtunitcx) > 1 ? Number(it.qtunitcx) : null;
+      return `<div class="item"><div class="nome">${esc(it.descricao)}</div>
+        <div class="qt">${num(it.qt_un)} unidades${cx ? ` · ${num(it.qt_un / cx)} caixas de ${num(cx)}` : ''}</div>
+        <div class="preco"><label for="p${it.id}">Preço por unidade (R$)</label>
+          <input id="p${it.id}" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${it.preco_un ? String(it.preco_un).replace('.', ',') : ''}" ${j.aceita ? '' : 'disabled'}></div>
+        <div class="conta" id="c${it.id}"></div></div>`;
+    }).join('');
+    $('#prazo').value = j.prazo_dias ?? ''; $('#obs').value = j.obs || '';
+    $('#extra').hidden = false; $('#rodape').hidden = false;
+    if (!j.aceita) {
+      $('#prazo').disabled = $('#obs').disabled = $('#enviar').disabled = true;
+      aviso('erro', 'Esta cotação está encerrada. Os preços abaixo são os que você enviou.');
+    } else if (j.respondido_em) {
+      aviso('ok', `Recebemos seus preços. Você pode corrigir até ${dataBR(j.prazo)}.`);
+    }
+    document.querySelectorAll('.preco input').forEach(i => i.addEventListener('input', totais));
+    totais();
+  }
+
+  $('#enviar').addEventListener('click', async () => {
+    const precos = [];
+    for (const it of D.itens) {
+      const v = lerPreco($('#p' + it.id).value);
+      if (Number.isNaN(v)) { aviso('erro', 'Confira o preço de ' + esc(it.descricao) + '.'); $('#p' + it.id).focus(); return; }
+      precos.push({ item_id: it.id, preco_un: v });
+    }
+    if (!precos.some(p => p.preco_un)) { aviso('erro', 'Informe o preço de ao menos um item.'); return; }
+    const b = $('#enviar'); b.disabled = true; b.textContent = 'Enviando…';
+    try {
+      const r = await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ precos, prazo_dias: $('#prazo').value, obs: $('#obs').value }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || 'Não foi possível enviar.');
+      aviso('ok', `Preços enviados. Obrigado! Você pode corrigir até ${dataBR(D.prazo)}.`);
+      scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (e) { aviso('erro', esc(e.message)); }
+    b.disabled = false; b.textContent = 'Enviar preços';
+  });
+
+  carregar();
+})();
+</script>
+</body>
+</html>

@@ -103,6 +103,56 @@ ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS valor_liberado NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS economia_pct NUMERIC;
 ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS margem NUMERIC;
+
+-- fase 3: cotação com link para o fornecedor. O link carrega um código aleatório; aqui fica só o
+-- HASH dele (quem lê o banco não monta o link de volta). Link novo = código novo; o antigo morre.
+CREATE TABLE IF NOT EXISTS neg_cotacao (
+    id             SERIAL PRIMARY KEY,
+    titulo         TEXT NOT NULL,
+    codcomprador   INTEGER,
+    comprador      TEXT,
+    unidade        TEXT,
+    prazo          DATE NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'aberta',
+    obs            TEXT,
+    criado_por     INTEGER,
+    criado_em      TIMESTAMPTZ DEFAULT now(),
+    encerrada_em   TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS neg_cotacao_item (
+    id           SERIAL PRIMARY KEY,
+    cotacao_id   INTEGER NOT NULL REFERENCES neg_cotacao(id),
+    codprod      INTEGER NOT NULL,
+    descricao    TEXT,
+    qt_un        NUMERIC NOT NULL,
+    qtunitcx     NUMERIC,
+    custo_ref    NUMERIC,
+    preco_venda  NUMERIC
+);
+CREATE INDEX IF NOT EXISTS ix_neg_cot_item ON neg_cotacao_item (cotacao_id);
+CREATE TABLE IF NOT EXISTS neg_cotacao_forn (
+    id             SERIAL PRIMARY KEY,
+    cotacao_id     INTEGER NOT NULL REFERENCES neg_cotacao(id),
+    codfornec      INTEGER NOT NULL,
+    fornecedor     TEXT,
+    token_hash     TEXT UNIQUE,
+    link_gerado_em TIMESTAMPTZ,
+    aberto_em      TIMESTAMPTZ,
+    respondido_em  TIMESTAMPTZ,
+    revogado_em    TIMESTAMPTZ,
+    prazo_dias     INTEGER,
+    obs            TEXT,
+    origem         TEXT,
+    UNIQUE (cotacao_id, codfornec)
+);
+CREATE TABLE IF NOT EXISTS neg_cotacao_preco (
+    id            SERIAL PRIMARY KEY,
+    cot_forn_id   INTEGER NOT NULL REFERENCES neg_cotacao_forn(id),
+    item_id       INTEGER NOT NULL REFERENCES neg_cotacao_item(id),
+    preco_un      NUMERIC NOT NULL,
+    atualizado_em TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (cot_forn_id, item_id)
+);
 """
 
 
@@ -287,6 +337,139 @@ def salvar_alcada(codcomprador, alcada, sem_limite, uid):
         cur.execute("INSERT INTO multpel_log (usuario_id, rota, parametros) VALUES (%s, %s, %s)",
                     (uid, "negociacao:alcada", json.dumps({"codcomprador": codcomprador,
                                                            "alcada": alcada, "sem_limite": bool(sem_limite)})))
+
+
+# ───────────── cotação (fase 3) ─────────────
+import hashlib  # noqa: E402
+import secrets  # noqa: E402
+
+
+def hash_token(token):
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def _novo_token(cur, forn_id):
+    """Gera o código do link, grava SÓ o hash e devolve o código (a única vez que ele existe)."""
+    token = secrets.token_urlsafe(24)
+    cur.execute("UPDATE neg_cotacao_forn SET token_hash=%s, link_gerado_em=now(), revogado_em=NULL WHERE id=%s",
+                (hash_token(token), forn_id))
+    return token
+
+
+def cotacao_criar(dados, itens, fornecedores, uid):
+    """→ (id, {codfornec: token}). Itens e fornecedores numa transação só."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO neg_cotacao (titulo, codcomprador, comprador, unidade, prazo, obs, criado_por)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (dados["titulo"], dados["codcomprador"], dados["comprador"], dados.get("unidade"),
+                     dados["prazo"], dados.get("obs"), uid))
+        cid = cur.fetchone()[0]
+        for it in itens:
+            cur.execute("""INSERT INTO neg_cotacao_item (cotacao_id, codprod, descricao, qt_un, qtunitcx, custo_ref, preco_venda)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                        (cid, it["codprod"], it.get("descricao"), it["qt_un"], it.get("qtunitcx"),
+                         it.get("custo_ref"), it.get("preco_venda")))
+        tokens = {}
+        for cod, nome in fornecedores:
+            cur.execute("INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor) VALUES (%s,%s,%s) RETURNING id",
+                        (cid, cod, nome))
+            tokens[cod] = _novo_token(cur, cur.fetchone()[0])
+    return cid, tokens
+
+
+def cotacoes_listar(codcomprador=None):
+    args, filtro = [], ""
+    if codcomprador:
+        filtro, args = "WHERE c.codcomprador = %s", [codcomprador]
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""
+            SELECT c.*, (SELECT count(*) FROM neg_cotacao_item i WHERE i.cotacao_id = c.id) AS n_itens,
+                   (SELECT count(*) FROM neg_cotacao_forn f WHERE f.cotacao_id = c.id) AS n_forn,
+                   (SELECT count(*) FROM neg_cotacao_forn f WHERE f.cotacao_id = c.id AND f.respondido_em IS NOT NULL) AS n_resp
+              FROM neg_cotacao c {filtro} ORDER BY c.criado_em DESC LIMIT 200""", args)
+        return [_iso(dict(r)) for r in cur.fetchall()]
+
+
+def cotacao_obter(cid):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_cotacao WHERE id = %s", (cid,))
+        cot = cur.fetchone()
+        if not cot:
+            return None
+        cur.execute("SELECT * FROM neg_cotacao_item WHERE cotacao_id = %s ORDER BY id", (cid,))
+        itens = [_iso(dict(r)) for r in cur.fetchall()]
+        cur.execute("""SELECT id, codfornec, fornecedor, link_gerado_em, aberto_em, respondido_em, revogado_em,
+                              prazo_dias, obs, origem, token_hash IS NOT NULL AS tem_link
+                         FROM neg_cotacao_forn WHERE cotacao_id = %s ORDER BY id""", (cid,))
+        forns = [_iso(dict(r)) for r in cur.fetchall()]
+        cur.execute("""SELECT p.cot_forn_id, p.item_id, p.preco_un FROM neg_cotacao_preco p
+                         JOIN neg_cotacao_forn f ON f.id = p.cot_forn_id WHERE f.cotacao_id = %s""", (cid,))
+        precos = [_iso(dict(r)) for r in cur.fetchall()]
+    return {**_iso(dict(cot)), "itens": itens, "fornecedores": forns, "precos": precos}
+
+
+def cotacao_add_fornecedor(cid, cod, nome):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor) VALUES (%s,%s,%s)
+                       ON CONFLICT (cotacao_id, codfornec) DO NOTHING RETURNING id""", (cid, cod, nome))
+        r = cur.fetchone()
+        if not r:
+            return None
+        return _novo_token(cur, r[0])
+
+
+def cotacao_link_novo(cid, forn_id):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT 1 FROM neg_cotacao_forn WHERE id = %s AND cotacao_id = %s", (forn_id, cid))
+        if not cur.fetchone():
+            return None
+        return _novo_token(cur, forn_id)
+
+
+def cotacao_revogar(cid, forn_id):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_cotacao_forn SET revogado_em = now(), token_hash = NULL "
+                    "WHERE id = %s AND cotacao_id = %s", (forn_id, cid))
+        return cur.rowcount
+
+
+def cotacao_encerrar(cid):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_cotacao SET status = 'encerrada', encerrada_em = now() WHERE id = %s AND status = 'aberta'", (cid,))
+        return cur.rowcount
+
+
+def cotacao_salvar_precos(forn_id, precos, prazo_dias=None, obs=None, origem="fornecedor"):
+    """Grava (ou corrige) os preços de um fornecedor. `precos` = {item_id: preço por unidade};
+    preço `None` apaga o daquele item (o fornecedor desistiu de cotá-lo)."""
+    with _conn() as c, c.cursor() as cur:
+        for item_id, preco in precos.items():
+            if preco is None:
+                cur.execute("DELETE FROM neg_cotacao_preco WHERE cot_forn_id=%s AND item_id=%s", (forn_id, item_id))
+            else:
+                cur.execute("""INSERT INTO neg_cotacao_preco (cot_forn_id, item_id, preco_un) VALUES (%s,%s,%s)
+                               ON CONFLICT (cot_forn_id, item_id) DO UPDATE SET preco_un=EXCLUDED.preco_un, atualizado_em=now()""",
+                            (forn_id, item_id, preco))
+        cur.execute("""UPDATE neg_cotacao_forn SET respondido_em = now(), prazo_dias = %s, obs = %s, origem = %s
+                       WHERE id = %s""", (prazo_dias, obs, origem, forn_id))
+
+
+def cotacao_por_token(token):
+    """(cotação, fornecedor) do link — ou (None, None). Só pelo HASH."""
+    if not token or len(token) > 100:
+        return None, None
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_cotacao_forn WHERE token_hash = %s", (hash_token(token),))
+        f = cur.fetchone()
+        if not f:
+            return None, None
+        cur.execute("SELECT * FROM neg_cotacao WHERE id = %s", (f["cotacao_id"],))
+        return _iso(dict(cur.fetchone())), _iso(dict(f))
+
+
+def cotacao_marcar_aberto(forn_id):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_cotacao_forn SET aberto_em = COALESCE(aberto_em, now()) WHERE id = %s", (forn_id,))
 
 
 def log(uid, rota, parametros):

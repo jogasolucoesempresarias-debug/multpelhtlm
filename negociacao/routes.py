@@ -559,3 +559,176 @@ def api_copiar_metas():
             copiadas += 1
     store.log(q["id"], "negociacao:metas_copiadas", {"mes": mes, "copiadas": copiadas})
     return jsonify({"ok": True, "copiadas": copiadas})
+
+
+# ───────────────────────── cotação (fase 3) ─────────────────────────
+PRAZO_MAX_COTACAO = 60
+
+
+def _url_publica(token):
+    """Link que vai para o fornecedor. Atrás do Traefik o esquema real vem no X-Forwarded-Proto
+    (sem isso o link sairia http:// num domínio https)."""
+    proto = (request.headers.get("X-Forwarded-Proto") or request.scheme or "https").split(",")[0].strip()
+    return f"{proto}://{request.host}/cotacao/{token}"
+
+
+def _cot_ou_erro(cid, q, mexer=False):
+    cot = store.cotacao_obter(cid)
+    if not cot or not (q["papel"] in ("gestor", "leitura") or q["codcomprador"] == cot.get("codcomprador")):
+        return None, _erro("Cotação não encontrada.", 404)
+    if mexer and not (q["papel"] == "gestor" or q["codcomprador"] == cot.get("codcomprador")):
+        return None, _erro("Você não pode alterar esta cotação.", 403)
+    return cot, None
+
+
+@bp.route("/api/cotacoes")
+def api_cotacoes():
+    q = _quem()
+    lista = store.cotacoes_listar(q["codcomprador"] if q["papel"] == "comprador" else None)
+    hoje = date.today()
+    for c in lista:
+        prazo = core._dia(c.get("prazo"))
+        c["vencida"] = c["status"] == "aberta" and prazo is not None and prazo < hoje
+    return jsonify({"ok": True, "cotacoes": lista})
+
+
+@bp.route("/api/cotacoes", methods=["POST"])
+def api_cotacao_criar():
+    q = _quem()
+    if q["papel"] == "leitura":
+        return _erro("Seu acesso é de leitura.", 403)
+    body = request.get_json(silent=True) or {}
+    titulo = (body.get("titulo") or "").strip()[:120]
+    if not titulo:
+        return _erro("Dê um nome à cotação (ex.: Mercearia da semana).")
+    prazo = core._dia(body.get("prazo"))
+    if not prazo or prazo < date.today():
+        return _erro("Escolha um prazo de resposta a partir de hoje.")
+    if prazo > date.today() + timedelta(days=PRAZO_MAX_COTACAO):
+        return _erro(f"O prazo de resposta vai até {PRAZO_MAX_COTACAO} dias: link público não fica aberto para sempre.")
+    cad = ER._cadastro_produtos()
+    pedidos = {}
+    for it in body.get("itens") or []:
+        cod, qt = int(core._f(it.get("codprod"))), core._f(it.get("qt_un"))
+        if cod in cad and qt > 0:
+            pedidos[cod] = qt
+    if not pedidos:
+        return _erro("Inclua ao menos um produto com quantidade.")
+    forn_cad = ER._cadastro_fornecedores()
+    forns = []
+    for cf in dict.fromkeys(int(core._f(x)) for x in body.get("fornecedores") or []):
+        if cf in forn_cad:
+            forns.append((cf, (forn_cad[cf].get("FORNECEDOR") or "").strip()))
+    if not forns:
+        return _erro("Escolha ao menos um fornecedor.")
+    # referência de cada item (último custo e preço de venda) — a mesma ficha do Compras
+    ficha = {}
+    try:
+        produtos, _p, _f = ER._build_produtos()
+        ficha = {p["codprod"]: p for p in produtos if p["codprod"] in pedidos}
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] ficha dos itens indisponível ({e}).")
+    itens = []
+    for cod, qt in pedidos.items():
+        p, c = ficha.get(cod, {}), cad[cod]
+        fx = p.get("caixa") or EC._n(c.get("QTUNITCX")) or None
+        itens.append({"codprod": cod, "descricao": (c.get("DESCRICAO") or "").strip(), "qt_un": qt,
+                      "qtunitcx": fx if fx and fx > 1 else None,
+                      "custo_ref": p.get("custo_ult_ent") or p.get("custo_unit"), "preco_venda": p.get("preco_venda")})
+    cod = q["codcomprador"] if q["papel"] == "comprador" else (body.get("codcomprador") or None)
+    dados = {"titulo": titulo, "codcomprador": cod, "comprador": _nome_comprador(cod) if cod else q["nome"],
+             "unidade": (body.get("unidade") or ER.UNIDADE_PADRAO)[:30], "prazo": prazo,
+             "obs": (body.get("obs") or "").strip()[:500] or None}
+    cid, tokens = store.cotacao_criar(dados, itens, forns, q["id"])
+    store.log(q["id"], "negociacao:cotacao_criada", {"cotacao": cid, "fornecedores": len(forns), "itens": len(itens)})
+    return jsonify({"ok": True, "id": cid,
+                    "links": [{"codfornec": cf, "fornecedor": n, "url": _url_publica(tokens[cf])} for cf, n in forns]})
+
+
+@bp.route("/api/cotacoes/<int:cid>")
+def api_cotacao(cid):
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q)
+    if erro:
+        return erro
+    hoje = date.today()
+    prazo = core._dia(cot.get("prazo"))
+    return jsonify({"ok": True, "cotacao": {k: v for k, v in cot.items() if k not in ("itens", "fornecedores", "precos")},
+                    "fornecedores": cot["fornecedores"],
+                    "comparativo": core.comparativo(cot["itens"], cot["fornecedores"], cot["precos"]),
+                    "aberta": cot["status"] == "aberta" and prazo is not None and prazo >= hoje,
+                    "pode_mexer": q["papel"] == "gestor" or q["codcomprador"] == cot.get("codcomprador")})
+
+
+@bp.route("/api/cotacoes/<int:cid>/fornecedores", methods=["POST"])
+def api_cotacao_add_forn(cid):
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    cf = int(core._f((request.get_json(silent=True) or {}).get("codfornec")))
+    forn = ER._cadastro_fornecedores().get(cf)
+    if not forn:
+        return _erro("Fornecedor não encontrado.")
+    token = store.cotacao_add_fornecedor(cid, cf, (forn.get("FORNECEDOR") or "").strip())
+    if not token:
+        return _erro("Este fornecedor já está na cotação.")
+    return jsonify({"ok": True, "url": _url_publica(token)})
+
+
+@bp.route("/api/cotacoes/<int:cid>/fornecedores/<int:fid>/link", methods=["POST"])
+def api_cotacao_link(cid, fid):
+    """Link NOVO (o código antigo deixa de valer). É a única forma de ver um link de novo: o banco
+    guarda só o hash."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    token = store.cotacao_link_novo(cid, fid)
+    if not token:
+        return _erro("Fornecedor não está nesta cotação.", 404)
+    store.log(q["id"], "negociacao:cotacao_link", {"cotacao": cid, "forn": fid})
+    return jsonify({"ok": True, "url": _url_publica(token)})
+
+
+@bp.route("/api/cotacoes/<int:cid>/fornecedores/<int:fid>/revogar", methods=["POST"])
+def api_cotacao_revogar(cid, fid):
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    if not store.cotacao_revogar(cid, fid):
+        return _erro("Fornecedor não está nesta cotação.", 404)
+    store.log(q["id"], "negociacao:cotacao_revogada", {"cotacao": cid, "forn": fid})
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/cotacoes/<int:cid>/fornecedores/<int:fid>/precos", methods=["POST"])
+def api_cotacao_precos_manual(cid, fid):
+    """O comprador digita o preço que recebeu por fora (WhatsApp, telefone)."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    if not any(f["id"] == fid for f in cot["fornecedores"]):
+        return _erro("Fornecedor não está nesta cotação.", 404)
+    body = request.get_json(silent=True) or {}
+    try:
+        precos = core.validar_precos(body.get("precos"), [it["id"] for it in cot["itens"]])
+    except ValueError as e:
+        return _erro(str(e))
+    prazo_dias = body.get("prazo_dias")
+    prazo_dias = int(core._f(prazo_dias)) if prazo_dias not in (None, "") else None
+    store.cotacao_salvar_precos(fid, precos, prazo_dias, (body.get("obs") or "").strip()[:500] or None,
+                                origem="comprador")
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/cotacoes/<int:cid>/encerrar", methods=["POST"])
+def api_cotacao_encerrar(cid):
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    store.cotacao_encerrar(cid)
+    return jsonify({"ok": True})
