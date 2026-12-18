@@ -141,3 +141,19 @@ COMPRAS_QTD_ITEM    = (16, 320)    # unidades por item
 ABC_A_FRAC_PROD, ABC_A_FRAC_VENDA = 0.20, 0.80   # 20% dos SKUs ~ 80% da venda
 
 SEED = 42                        # reprodutibilidade
+
+# ── Perfil SUPERMERCADO (DEMO_PERFIL=mercado) — a demo do módulo Negociação ─────────────────
+# Mesmo gerador, outro mundo: 2 lojas no ES (sem ST interestadual), 4 compradores, cada um com um
+# SETOR (mercearia · bebidas e bazar · limpeza e higiene · perecíveis), e cada fornecedor vendendo
+# UMA categoria. É o que a tela de negociação mostra primeiro — escolhido o fornecedor, vêm os
+# produtos dele —, e "laticínio vendendo detergente" denunciaria a base na primeira tela.
+# Sem a env, nada aqui muda: a demo atual (atacado) segue idêntica.
+PERFIL = (os.getenv("DEMO_PERFIL") or "atacado").strip().lower()
+if PERFIL == "mercado":
+    N_COMPRADORES  = 4
+    N_FORNECEDORES = 120
+    N_DEPTOS       = 17
+    FILIAIS = {
+        "3": {"uf": "ES", "st": False, "peso_venda": 0.55},
+        "5": {"uf": "ES", "st": False, "peso_venda": 0.45},
+    }

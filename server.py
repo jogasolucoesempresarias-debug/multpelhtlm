@@ -339,6 +339,20 @@ else:
     # em vez de "existe mas você não pode", que já entregaria informação sobre o produto.
     print('[MODULOS] Compras desativado nesta instância — blueprint /estoque não registrado.')
 
+# ── Módulo Negociação (opcional, por instância: MODULOS=...,negociacao) ──
+# Registrado SEMPRE e barrado pela guarda do próprio módulo, que lê a env a cada requisição e
+# responde 404 quando desligado (testável sem reimportar o app). Depois dela vem a mesma guarda
+# do Compras: login + área `compras`. ⚠️ Import TOLERANTE A FALHA, como o do Agente de IA: um erro
+# no módulo opcional não pode derrubar o boot do app inteiro — numa instância que nem o usa.
+try:
+    from negociacao import bp as negociacao_bp
+except Exception as _e_neg:                                        # noqa: BLE001
+    negociacao_bp = None
+    print(f"[MODULOS] Negociação indisponível ({_e_neg}) — /negociacao responde 404.")
+if negociacao_bp is not None:
+    negociacao_bp.before_request(_guard_estoque)
+    app.register_blueprint(negociacao_bp)
+
 
 # ── Guarda de módulo do Comercial ──
 # O Comercial tem ~92 rotas declaradas direto no app (não é blueprint), então não dá pra
@@ -384,7 +398,8 @@ def _guard_comercial():
     pelo guard do blueprint; aqui é o espelho que faltava.
     """
     p = request.path
-    if _rota_neutra(p) or p.startswith('/static/') or p.startswith('/estoque'):
+    # /negociacao é parte do Compras: quem guarda é o blueprint dele (módulo + login + área).
+    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao')):
         return
 
     # 1) Módulo não contratado nesta instância

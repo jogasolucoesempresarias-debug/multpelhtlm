@@ -1,0 +1,8 @@
+"""Módulo Negociação — o comprador registra a negociação com o fornecedor e o gestor acompanha.
+
+Módulo OPCIONAL, ligado por instância como o Agente de IA: `MODULOS=...,negociacao`.
+Desligado, as rotas respondem 404 (não existem), a página do Compras sai sem o script e
+nenhuma requisição chega aqui. O `server.py` registra o blueprint e anexa a guarda de login +
+área Compras; este pacote não importa o `server` (mesma regra do `estoque/`).
+"""
+from .routes import bp, ligado  # noqa: F401

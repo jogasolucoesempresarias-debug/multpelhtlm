@@ -97,6 +97,9 @@ const embCell = p => { const e=esc(p.embalagem_caixa||''); const cx=p.caixa||1;
 // navegação em 2 níveis: grupo → telas
 const NAV={visao:['cockpit','gerencial','meta_ruptura','nota','evolucao'],comprar:['reposicao','estoque_zero','plano'],pedidos:['orcamento'],estoque:['ruptura','parado','validade','vencidos','ruptura_comprador','ocupacao'],analise:['desempenho','comprasvendas','fornecedores','leadtime','verbas','abcxyz','produtos','qualidade']};
 // aba 'logistica' oculta a pedido do diretor (não usa p/ análise) — reversível: re-adicionar em pedidos
+// Módulo opcional (ex.: Negociação) acrescenta o PRÓPRIO grupo: o script dele carrega antes deste
+// arquivo e deixa `window.NAV_EXTRA`. Sem módulo ligado a variável não existe e nada muda.
+if(window.NAV_EXTRA) Object.assign(NAV,window.NAV_EXTRA);
 const GROUP_OF=v=>Object.keys(NAV).find(g=>NAV[g].includes(v))||'visao';
 // filtro Curva (global, topo) = MULTI-seleção (ex.: ver ruptura de B+C juntas)
 const CURVA_LABEL=arr=>(!arr||!arr.length||arr.length===3)?'Todas':arr.slice().sort().join(' · ');
@@ -4049,6 +4052,8 @@ function render(){
   // e o unico trecho do render() que roda em toda aba — dai para baixo sao early-returns.
   // `typeof` porque o chat e opcional: se o arquivo nao carregar, o painel nao pode cair junto.
   if (typeof chatCheckFiltros === 'function') chatCheckFiltros();
+  // Aba de módulo opcional: a tela é dele (base própria, não usa filtered()).
+  if(window.VIEWS_EXTRA && window.VIEWS_EXTRA[S.view]){ window.VIEWS_EXTRA[S.view](); savePrefs(); return; }
   if(S.view==='nota'){ renderNota(); savePrefs(); return; }        // base propria (/api/nota), nao usa filtered()
   if(S.view==='evolucao'){ renderEvolucao(); savePrefs(); return; }   // base propria (foto diaria), nao usa filtered()
   if(S.view==='orcamento'){ renderOrcamento(); savePrefs(); return; }

@@ -91,6 +91,7 @@ def gen_deptos():
         cod = [2, 3, 5, 8, 11, 12, 50][i] if i < 7 else 100 + i
         nome = DEPTO_NOMES[i] if i < len(DEPTO_NOMES) else f"DEPTO {cod}"
         out.append((cod, nome, round(rng.uniform(P.MARGEM_MIN, P.MARGEM_MAX), 4)))
+    _DEPTOS_GERADOS[:] = out
     return out
 
 
@@ -119,7 +120,31 @@ def gen_vendedores(supervisores):
     return out
 
 
+def _gen_fornecedores_mercado(compradores):
+    """Supermercado: cada fornecedor vende UM departamento e pertence ao comprador do setor.
+    Departamentos de maior venda (peso 3 no sorteio de produto) recebem mais fornecedores."""
+    deptos = _DEPTOS_GERADOS
+    seq = [d for d in deptos for _ in range(3 if d[0] in (2, 3, 5, 50) else 1)]
+    _FORN_POR_DEPTO.clear()
+    out = []
+    for i in range(P.N_FORNECEDORES):
+        dp = seq[i % len(seq)]
+        termo = rng.choice(_TERMO_FORN.get(dp[1], ["ALIMENTOS"]))
+        nome = f"{rng.choice(RAZAO_NOMES)} {termo}"
+        uf = rng.choice(["ES", "ES", "ES", "SP", "MG", "RJ"])
+        cidade = rng.choice(CIDADES.get(uf, ["SAO PAULO"]))
+        comprador = compradores[SETOR_DO_DEPTO.get(dp[1], 0) % len(compradores)][0]
+        f = (100 + i, f"{nome} LTDA", nome, comprador, rng.randint(3, 15),
+             rng.choice([500, 1000, 2000]), _cnpj(), "ISENTO", str(rng.randint(1, 999)), "CENTRO",
+             f"{rng.randint(10000,99999)}-000", cidade, uf, "comercial@forn.com")
+        _FORN_POR_DEPTO.setdefault(dp[0], []).append(f)
+        out.append(f)
+    return out
+
+
 def gen_fornecedores(compradores):
+    if MERCADO:
+        return _gen_fornecedores_mercado(compradores)
     out = []
     for i in range(P.N_FORNECEDORES):
         uf = rng.choice(["ES", "ES", "ES", "SP", "MG", "RJ", "BA"])
@@ -180,6 +205,70 @@ _CONTAVEL = ("COPO", "PRATO", "BANDEJA", "SACOLA", "MARMITA", "POTE", "FORMINHA"
              "ABSORVENTE", "CAPSULA", "SABONETE", "SABAO BARRA", "VASSOURA", "RODO", "BALDE",
              "PANO", "FILME", "PAPEL ALUMINIO", "PAPEL MANTEIGA", "SARDINHA", "ATUM")
 
+# ───────────────────────── perfil SUPERMERCADO ─────────────────────────
+# Só vale com DEMO_PERFIL=mercado (ver perfil.PERFIL). Os 7 primeiros nomes caem nos códigos
+# [2, 3, 5, 8, 11, 12, 50] e os de peso 3 no sorteio de produto são 2, 3, 5 e 50 — por isso
+# mercearia, bebidas, limpeza e frios ficam nessas posições (são os setores de maior venda).
+MERCADO = P.PERFIL == "mercado"
+_DEPTOS_GERADOS = []          # preenchido por gen_deptos; o fornecedor do mercado é de UM depto
+_FORN_POR_DEPTO = {}          # {codepto: [fornecedor, ...]} — preenchido por gen_fornecedores
+if MERCADO:
+    DEPTO_NOMES = [
+        "MERCEARIA", "BEBIDAS", "LIMPEZA", "HIGIENE/PERFUMARIA", "ACOUGUE", "HORTIFRUTI",
+        "FRIOS E LATICINIOS", "PADARIA", "CONGELADOS", "BISCOITOS", "MATINAIS", "CONSERVAS",
+        "MASSAS", "OLEOS E AZEITES", "PET", "BAZAR", "DESCARTAVEIS",
+    ]
+    # setor = índice do comprador em gen_compradores (cada comprador cuida de um setor)
+    SETOR_DO_DEPTO = {
+        "MERCEARIA": 0, "BISCOITOS": 0, "MATINAIS": 0, "CONSERVAS": 0, "MASSAS": 0,
+        "OLEOS E AZEITES": 0,
+        "BEBIDAS": 1, "PET": 1, "BAZAR": 1, "DESCARTAVEIS": 1,
+        "LIMPEZA": 2, "HIGIENE/PERFUMARIA": 2,
+        "ACOUGUE": 3, "HORTIFRUTI": 3, "FRIOS E LATICINIOS": 3, "PADARIA": 3, "CONGELADOS": 3,
+    }
+    _TERMO_FORN = {
+        "MERCEARIA": ["ALIMENTOS", "CEREAIS", "DISTRIBUIDORA"], "BEBIDAS": ["BEBIDAS", "DISTRIBUIDORA"],
+        "LIMPEZA": ["QUIMICA", "SANEANTES"], "HIGIENE/PERFUMARIA": ["COSMETICOS", "HIGIENE"],
+        "ACOUGUE": ["FRIGORIFICO", "CARNES"], "HORTIFRUTI": ["HORTIFRUTI", "CEASA"],
+        "FRIOS E LATICINIOS": ["LATICINIOS", "FRIOS"], "PADARIA": ["PANIFICACAO", "ALIMENTOS"],
+        "CONGELADOS": ["CONGELADOS", "ALIMENTOS"], "BISCOITOS": ["BISCOITOS", "ALIMENTOS"],
+        "MATINAIS": ["ALIMENTOS", "TORREFACAO"], "CONSERVAS": ["CONSERVAS", "ALIMENTOS"],
+        "MASSAS": ["MASSAS", "ALIMENTOS"], "OLEOS E AZEITES": ["OLEOS", "ALIMENTOS"],
+        "PET": ["PET", "RACOES"], "BAZAR": ["UTILIDADES", "PLASTICOS"],
+        "DESCARTAVEIS": ["DESCARTAVEIS", "EMBALAGENS"],
+    }
+    # marca coerente com o setor (sabão em pó da Nestlé denunciaria a base); "" = sem marca
+    MARCAS_POR_DEPTO = {
+        "MERCEARIA": ["CAMIL", "UNIAO", "DONA BENTA", "KICALDO", "TIO JOAO"],
+        "BEBIDAS": ["AMBEV", "COLA", "DEL VALLE", "CRYSTAL", "HEINEKEN"],
+        "LIMPEZA": ["YPE", "OMO", "BOMBRIL", "VEJA", "COMFORT"],
+        "HIGIENE/PERFUMARIA": ["COLGATE", "DOVE", "NIVEA", "SEDA", "NEVE"],
+        "ACOUGUE": [""], "HORTIFRUTI": [""],
+        "FRIOS E LATICINIOS": ["PIRACANJUBA", "ITALAC", "SADIA", "PERDIGAO", "TIROLEZ"],
+        "PADARIA": ["PULLMAN", "WICKBOLD", "SEVEN BOYS"],
+        "CONGELADOS": ["SADIA", "SEARA", "PERDIGAO", "KIBON"],
+        "BISCOITOS": ["NESTLE", "VITARELLA", "MARILAN", "BAUDUCCO"],
+        "MATINAIS": ["3CORACOES", "NESCAU", "QUAKER", "PILAO"],
+        "CONSERVAS": ["QUERO", "PREDILECTA", "GOMES DA COSTA"],
+        "MASSAS": ["ADRIA", "RENATA", "NISSIN", "BARILLA"],
+        "OLEOS E AZEITES": ["LIZA", "SOYA", "GALLO", "CASTELO"],
+        "PET": ["PEDIGREE", "WHISKAS", "GOLDEN"], "BAZAR": ["SANTA MARIA", "PLASUTIL"],
+        "DESCARTAVEIS": ["COPOBRAS", "WYDA", "PRAFESTA"],
+    }
+    _ITENS_POR_DEPTO.update({
+        "MERCEARIA": ["ARROZ TIPO 1", "FEIJAO CARIOCA", "ACUCAR REFINADO", "SAL REFINADO",
+                      "FARINHA DE TRIGO", "FUBA MIMOSO", "LEITE CONDENSADO", "CREME DE LEITE"],
+        "ACOUGUE": ["PATINHO BOVINO", "ACEM BOVINO", "COXA DE FRANGO", "LINGUICA TOSCANA",
+                    "COSTELA BOVINA", "PEITO DE FRANGO", "CARNE MOIDA"],
+        "HORTIFRUTI": ["BANANA PRATA", "BATATA INGLESA", "TOMATE", "CEBOLA", "MACA GALA",
+                       "LARANJA PERA", "ALFACE CRESPA", "CENOURA"],
+        "FRIOS E LATICINIOS": ["QUEIJO MUSSARELA", "PRESUNTO COZIDO", "MORTADELA", "IOGURTE",
+                               "REQUEIJAO", "MANTEIGA", "LEITE UHT INTEGRAL"],
+        "PADARIA": ["PAO DE FORMA", "BISNAGUINHA", "BOLO PRONTO", "TORRADA", "PAO DE QUEIJO"],
+        "CONGELADOS": ["PIZZA CONGELADA", "LASANHA CONGELADA", "HAMBURGUER", "BATATA PALITO",
+                       "SORVETE", "NUGGETS"],
+    })
+
 
 def _embalagem_de(item):
     if any(k in item for k in _CONTAVEL):
@@ -195,10 +284,14 @@ def _descricao_produto(depto_nome, marca):
     if not base:                                   # depto sem vocabulário → cai num genérico útil
         base = _ITENS_POR_DEPTO["DIVERSOS"]
     item = rng.choice(base)
+    if MERCADO and depto_nome in ("HORTIFRUTI", "ACOUGUE"):
+        return f"{item} KG"                      # granel: vendido por quilo, sem marca
     # qualificador só onde faz sentido: "COPO PLASTICO CONCENTRADO" é ruído
     q = "" if any(k in item for k in _CONTAVEL) else rng.choice(_QUALIF)
+    if MERCADO and q == "CONCENTRADO" and depto_nome != "LIMPEZA":
+        q = "TRADICIONAL"                        # "massa concentrada" denunciaria a base
     partes = [item, marca] + ([q] if q else []) + [_embalagem_de(item)]
-    return " ".join(partes)
+    return " ".join(p for p in partes if p)   # perfil mercado: hortifrúti e açougue sem marca
 
 
 def gen_produtos(deptos, secoes, fornecedores):
@@ -209,8 +302,12 @@ def gen_produtos(deptos, secoes, fornecedores):
         cod = 40000 + i
         dp = rng.choices(deptos, weights=depto_w)[0]
         cand = [s for s in sec_ids if secoes[s][0] == dp[0]] or sec_ids
-        forn = rng.choice(fornecedores)
-        marca = rng.choice(MARCAS)
+        if MERCADO:   # fornecedor e marca do PRÓPRIO departamento
+            forn = rng.choice(_FORN_POR_DEPTO.get(dp[0]) or fornecedores)
+            marca = rng.choice(MARCAS_POR_DEPTO.get(dp[1], MARCAS))
+        else:
+            forn = rng.choice(fornecedores)
+            marca = rng.choice(MARCAS)
         prods.append({
             "codprod": cod, "descricao": _descricao_produto(dp[1], marca), "codfornec": forn[0],
             "codcomprador": forn[3], "codepto": dp[0], "codsec": rng.choice(cand), "marca": marca,

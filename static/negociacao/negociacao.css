@@ -1,0 +1,7 @@
+/* Módulo Negociação — só o que o estoque.css não tem. Cores sempre pelas variáveis do tema
+   (static/tema.css): nada cravado, para funcionar no claro e no escuro. */
+.neg-papel {
+  font-size: .72rem; font-weight: 600; color: var(--accent);
+  background: rgba(var(--accent-rgb), .12); border-radius: 20px; padding: 3px 10px;
+}
+.neg-breve p { margin: 0; }

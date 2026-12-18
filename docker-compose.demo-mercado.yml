@@ -1,0 +1,147 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Stack DEMO DE SUPERMERCADO — mercado.jogasolucoes.com.br  (Portainer / Swarm + Traefik)
+#
+# A demo do módulo Negociação. Mesmo código da produção; o que muda é ENV:
+#   · MODULOS=compras,negociacao — só a Gestão de Estoque + Negociação (sem Comercial);
+#   · DATA_SOURCE=postgres       — base sintética própria, NUNCA o Power BI de cliente;
+#   · DEMO_PERFIL=mercado        — o gerador monta um supermercado (2 lojas, 4 compradores por
+#                                  setor, fornecedor de uma categoria só).
+#
+# ⚠️ IMAGEM: a da branch `feat/negociacao`, pelo CÓDIGO DO COMMIT (`sha-<commit>`), vinda do env
+#    da stack `MERCADO_TAG`. Não use `:latest` (é a da Multpel, sem o módulo) nem `:teste` (todas
+#    as branches feat/ publicam nela — outra branch trocaria a versão desta demo sozinha).
+#    Para atualizar: troque `MERCADO_TAG` no env da stack e reimplante a stack. Como a tag vem do
+#    arquivo da stack, editar env pelo Portainer NÃO volta a imagem antiga (a armadilha do README).
+#
+# Auto-contido: Postgres (volume) + Redis próprios e o serviço `mercado-seed`, que monta a base
+# no 1º deploy (~4 min; idempotente — redeploys pulam). Login: `ADMIN_EMAIL` / `ADMIN_SENHA` e os
+# usuários gestor@ / comprador@ / comprador2@ (senha `DEMO_USUARIOS_SENHA`).
+#
+# 🔒 SEM POWERBI_* de propósito. Senhas e chaves vêm do ENV DA STACK (repo público):
+#      MERCADO_TAG · MERCADO_SECRET_KEY · MERCADO_DB_PASSWORD · MERCADO_ADMIN_SENHA ·
+#      MERCADO_USUARIOS_SENHA
+# ─────────────────────────────────────────────────────────────────────────────
+version: "3.8"
+
+x-imagem: &imagem ghcr.io/jogasolucoesempresarias-debug/multpelhtlm:${MERCADO_TAG}
+
+services:
+  mercado-app:
+    image: *imagem
+    networks:
+      - proxy
+      - mercado-internal
+    environment:
+      FLASK_ENV: "production"
+      TZ: "America/Sao_Paulo"
+      SECRET_KEY: "${MERCADO_SECRET_KEY}"
+      MODULOS: "compras,negociacao"
+      DATA_SOURCE: "postgres"
+      ANALYTICS_DB_NAME: "joga_demo"
+      DB_HOST: "mercado-postgres"
+      DB_PORT: "5432"
+      DB_NAME: "joga_demo"
+      DB_USER: "demo"
+      DB_PASSWORD: "${MERCADO_DB_PASSWORD}"
+      REDIS_HOST: "mercado-redis"
+      REDIS_PORT: "6379"
+      CRON_HABILITADO: "false"
+      # a base anda sozinha até hoje (job das 4h05); travas no próprio script
+      DEMO_AUTO_AVANCAR: "true"
+      ADMIN_EMAIL: "admin@jogasolucoes.com.br"
+      ADMIN_SENHA: "${MERCADO_ADMIN_SENHA}"
+      # Emitente fictício do PDF de pedido (sem isto o default do código é o cliente real).
+      EMPRESA_RAZAO: "SUPERMERCADO EXEMPLO LTDA"
+      EMPRESA_CNPJ: "12.345.678/0001-90"
+      EMPRESA_IE: "123456789"
+      EMPRESA_ENDERECO: "Av. Central, 500"
+      EMPRESA_BAIRRO: "Centro"
+      EMPRESA_CEP: "00000-000"
+      EMPRESA_CIDADE: "Vitória"
+      EMPRESA_UF: "ES"
+      EMPRESA_TEL: "(27) 4000-0000"
+      EMPRESA_EMAIL: "compras@exemplo.com.br"
+      # As duas filiais sintéticas (3 e 5) viram duas lojas; "todas" = a rede.
+      NOMES_FILIAL_JSON: '{"3":"Loja Centro","5":"Loja Praia"}'
+      UNIDADES_JSON: '{"centro":{"nome":"Loja Centro","estoque":["3"],"venda":["3"]},"praia":{"nome":"Loja Praia","estoque":["5"],"venda":["5"]},"todas":{"nome":"Rede","estoque":["3","5"],"venda":["3","5"]}}'
+      UNIDADE_PADRAO: "todas"
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+        delay: 10s
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=proxy"
+        - "traefik.http.routers.mercado.rule=Host(`mercado.jogasolucoes.com.br`)"
+        - "traefik.http.routers.mercado.entrypoints=websecure"
+        - "traefik.http.routers.mercado.tls.certresolver=le"
+        - "traefik.http.services.mercado.loadbalancer.server.port=5000"
+
+  # Monta a base de supermercado no 1º deploy e sai (idempotente).
+  mercado-seed:
+    image: *imagem
+    command: ["bash", "_seed_demo/bootstrap_demo.sh"]
+    healthcheck:
+      disable: true
+    networks:
+      - mercado-internal
+    environment:
+      TZ: "America/Sao_Paulo"
+      DEMO_PERFIL: "mercado"
+      MODULOS: "compras,negociacao"
+      # ⚠️ As MESMAS lojas do app: o histórico do estoque (aba Evolução) é gravado por unidade.
+      # Sem isto o seed grava as unidades padrão do código (as do cliente) e a Evolução das lojas
+      # abre vazia.
+      NOMES_FILIAL_JSON: '{"3":"Loja Centro","5":"Loja Praia"}'
+      UNIDADES_JSON: '{"centro":{"nome":"Loja Centro","estoque":["3"],"venda":["3"]},"praia":{"nome":"Loja Praia","estoque":["5"],"venda":["5"]},"todas":{"nome":"Rede","estoque":["3","5"],"venda":["3","5"]}}'
+      UNIDADE_PADRAO: "todas"
+      DB_HOST: "mercado-postgres"
+      DB_PORT: "5432"
+      DB_NAME: "joga_demo"
+      ANALYTICS_DB_NAME: "joga_demo"
+      DB_USER: "demo"
+      DB_PASSWORD: "${MERCADO_DB_PASSWORD}"
+      DEMO_SEED: "1"
+      DEMO_USUARIOS_SENHA: "${MERCADO_USUARIOS_SENHA}"
+      ADMIN_EMAIL: "admin@jogasolucoes.com.br"
+      ADMIN_SENHA: "${MERCADO_ADMIN_SENHA}"
+      REDIS_HOST: "mercado-redis"
+      REDIS_PORT: "6379"
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: none
+
+  mercado-redis:
+    image: redis:7-alpine
+    networks:
+      - mercado-internal
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  mercado-postgres:
+    image: postgres:16-alpine
+    networks:
+      - mercado-internal
+    environment:
+      POSTGRES_DB: "joga_demo"
+      POSTGRES_USER: "demo"
+      POSTGRES_PASSWORD: "${MERCADO_DB_PASSWORD}"
+    volumes:
+      - mercado-pgdata:/var/lib/postgresql/data
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+networks:
+  proxy:
+    external: true
+  mercado-internal:
+    driver: overlay
+
+volumes:
+  mercado-pgdata:

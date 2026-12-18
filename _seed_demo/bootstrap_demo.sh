@@ -40,7 +40,12 @@ if [ "${JA:-0}" -gt 1000 ]; then
     echo "[bootstrap] joga_demo ja populado (${JA} linhas) — base mantida."
     # Usuarios de demonstracao por perfil (diretor/supervisor/vendedor) + metas do mes: roda
     # tambem numa demo JA populada, senao a instancia no ar nunca os receberia. Idempotente.
-    DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios de demo falharam — o resto segue."
+    # Demo de SUPERMERCADO (DEMO_PERFIL=mercado): so Compras + Negociacao — usuarios de compras.
+    if [ "${DEMO_PERFIL:-}" = "mercado" ]; then
+        DEMO_SEED=1 python -X utf8 _seed_demo/seed_mercado_demo.py || echo "[bootstrap] usuarios do mercado falharam — o resto segue."
+    else
+        DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios de demo falharam — o resto segue."
+    fi
     exit 0
 fi
 
@@ -49,15 +54,23 @@ echo "[bootstrap] 2/7 dimensoes..."            && python -X utf8 _seed_demo/gera
 echo "[bootstrap] 3/7 fato de vendas (~1,17M)..." && python -X utf8 _seed_demo/gerar_fato.py
 echo "[bootstrap] 4/7 estoque..."              && python -X utf8 _seed_demo/gerar_estoque.py
 echo "[bootstrap] 5/7 auth/config (init_db)..." && python -X utf8 init_db.py
+if [ "${DEMO_PERFIL:-}" = "mercado" ]; then
+    # Supermercado: sem Comercial (metas de vendedor, usuarios de RCA e tratativas nao fazem sentido).
+    echo "[bootstrap] 6/7 usuarios de compras (gestor + compradores)..."
+    DEMO_SEED=1 python -X utf8 _seed_demo/seed_mercado_demo.py || echo "[bootstrap] usuarios do mercado falharam — o resto segue."
+else
 echo "[bootstrap] 6/7 metas + admin..."
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_metas_demo.py
 # usuarios de demonstracao por perfil (Agente de IA do Comercial) + metas do mes fechado
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios de demo falharam — o resto segue."
+fi
 # Historico do estoque (aba Evolucao). A demo tem "hoje" ancorado, entao o robo de foto
 # nao roda la — sem este seed a aba abriria VAZIA na apresentacao comercial.
 echo "[bootstrap] 7/7 historico de estoque (aba Evolucao)..."
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_historico_demo.py --dias 90 || echo "[bootstrap] historico falhou — a aba Evolucao abre vazia, o resto da demo segue."
+if [ "${DEMO_PERFIL:-}" != "mercado" ]; then
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_tratativas_demo.py --refazer || echo "[bootstrap] tratativas falharam — a pagina Tratativas abre vazia, o resto da demo segue."
+fi
 python -X utf8 - <<'PY'
 import os, json, psycopg2
 c = psycopg2.connect(host=os.getenv("DB_HOST"), port=os.getenv("DB_PORT", "5432"),

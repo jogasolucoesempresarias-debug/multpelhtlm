@@ -1287,9 +1287,27 @@ def _preco_venda_map(filiais, dias=PRECO_VENDA_DIAS):
 
 
 # ───────────────────────── páginas ─────────────────────────
+_NEG_TAG = ('<link rel="stylesheet" href="/static/negociacao/negociacao.css">\n'
+            '<script src="/static/negociacao/negociacao.js"></script>\n')
+_ESTOQUE_JS = '<script src="/static/estoque/estoque.js"></script>'
+
+
+def _negociacao_ligada():
+    """Módulo Negociação ligado nesta instância? Lido da env a cada requisição, como o do módulo."""
+    return "negociacao" in [m.strip() for m in os.getenv("MODULOS", "comercial,compras").split(",")]
+
+
 @bp.route("/")
 def index():
-    return send_from_directory(_PKG_DIR, "index.html")
+    """Página do painel. Com o módulo Negociação ligado, entra o script dele ANTES do estoque.js
+    (é ele quem acrescenta o grupo e as abas, e o estoque.js precisa encontrá-los no boot).
+    ⚠️ Desligado — a Multpel — a página sai byte a byte igual ao arquivo, e o navegador não faz
+    nenhuma requisição ao módulo (gate: tests/test_negociacao_modulo.py)."""
+    if not _negociacao_ligada():
+        return send_from_directory(_PKG_DIR, "index.html")
+    with open(os.path.join(_PKG_DIR, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    return Response(html.replace(_ESTOQUE_JS, _NEG_TAG + _ESTOQUE_JS, 1), mimetype="text/html")
 
 
 @pbi.cached(ttl=86400, key_fn=lambda: "deptos:nomes:v1")

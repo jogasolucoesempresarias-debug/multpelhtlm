@@ -772,6 +772,35 @@ prontos, então capacidade não é o gargalo. Medido no BI real: **~US$ 0,0014 p
 - Gate: `tests/test_ia_compras.py`. Ensaio com dado real (contexto + API): `_seed_demo/` não
   cobre isso — roda-se o script de fumaça manualmente contra o BI.
 
+## 🤝 Módulo Negociação — **opcional, por instância** (em construção, branch `feat/negociacao`)
+
+O comprador registra a negociação com o fornecedor e vê, antes de fechar, se ela cabe no
+orçamento, no estoque e no depósito; o gestor de compras acompanha todos e libera o que passa da
+alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que o Compras já calcula
+(orçamento, ficha do produto, lead time, verbas, pedidos) — não muda nenhuma conta dele.
+
+- **Interruptor:** `MODULOS=...,compras,negociacao`. Desligado: `/negociacao/*` responde **404**
+  (inclusive sem login), a página `/estoque/` sai byte a byte igual ao arquivo e o navegador não
+  pede nada do módulo. Gate: `tests/test_negociacao_modulo.py`.
+- **Costura com o Compras:** o servidor injeta `static/negociacao/negociacao.js` na página do
+  Compras **antes** do `estoque.js`, só quando ligado. O script põe o grupo e as abas no DOM e
+  deixa `window.NAV_EXTRA`/`window.VIEWS_EXTRA`, que o `estoque.js` consulta (dois ganchos de uma
+  linha, inertes sem o módulo). ⚠️ O `estoque/index.html` **não cita** o módulo — se citasse, a
+  instância sem ele baixaria o script.
+- **Pacote** `negociacao/` (blueprint): `core.py` puro, `store.py` (DDL das tabelas `neg_*` + a
+  coluna `multpel_users.gestor_compras`), `routes.py`. Import tolerante a falha no `server.py`
+  (como o Agente de IA). As tabelas só nascem onde o módulo está ligado (`init_db.py`).
+- **Papel:** admin ou "Gestor de compras" = **gestor** (vê todos, libera); usuário com comprador
+  vinculado = **comprador** (as dele); o resto = leitura. Lido do cadastro na hora, sem mexer no
+  login.
+- **Regras do desenho:** quantidade sempre em UNIDADES (caixa é só visão); histórico da negociação
+  só recebe inclusão; alçada fica no COMPRADOR (código), não no login.
+- **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
+  (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
+  `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai
+  idêntico (gate `tests/test_demo_mercado.py`). Imagem pelo código do commit (`sha-…`), nunca
+  `:latest` nem `:teste`.
+
 ## 📦 Módulo Compras (features)
 
 Navegação em 2 níveis: **Visão · Comprar · Pedidos · Estoque · Análise** (23 abas) + a tela de

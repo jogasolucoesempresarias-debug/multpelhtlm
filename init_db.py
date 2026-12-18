@@ -280,6 +280,13 @@ from estoque.store import DDL as ESTOQUE_DDL
 cur.execute(ESTOQUE_DDL)
 print("[OK] Tabelas estoque_* criadas/atualizadas.")
 
+# ── Tabelas do módulo Negociação (neg_*) — só onde ele está ligado ──
+# Instância sem o módulo (a Multpel) não ganha nem as tabelas nem a coluna `gestor_compras`.
+if 'negociacao' in [m.strip() for m in os.getenv('MODULOS', 'comercial,compras').split(',')]:
+    from negociacao.store import DDL as NEGOCIACAO_DDL
+    cur.execute(NEGOCIACAO_DDL)
+    print("[OK] Tabelas neg_* criadas/atualizadas.")
+
 # Admin semeado. Email e senha são ENV porque a instância de DEMO não deve exibir o domínio do
 # cliente na tela de login nem carregar uma senha em texto num repo PÚBLICO. Defaults preservados
 # para não criar um segundo admin em produção, onde este usuário já existe e já trocou a senha.

@@ -60,6 +60,8 @@
     ruptura: '📦', parado: '💤', validade: '⏳', vencidos: '🗑️', ruptura_comprador: '🚫', ocupacao: '🏬',
     desempenho: '📈', comprasvendas: '⚖️', fornecedores: '🏭', leadtime: '⏱️', verbas: '💵',
     abcxyz: '🔠', produtos: '🏷️', qualidade: '🧪',
+    // módulo Negociação (só aparece onde ele está ligado)
+    neg_painel: '📊', neg_lista: '🤝', neg_cotacoes: '📋',
   };
   const CHAVE_RECOLHIDA = 'joga:nav:recolhida';
 
