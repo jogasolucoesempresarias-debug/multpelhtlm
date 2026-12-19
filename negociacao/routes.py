@@ -16,13 +16,13 @@ Recalcular aqui seria a segunda implementação de um número que a tela do lado
 import os
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, current_app, jsonify, request, session
 
 from estoque import core as EC
 from estoque import routes as ER
 from estoque import store as ES
 
-from . import core, store
+from . import core, oportunidade, store
 
 bp = Blueprint("negociacao", __name__, url_prefix="/negociacao")
 
@@ -158,6 +158,7 @@ def api_contexto():
         "filiais": [{"codfilial": str(f), "nome": _nome_filial(f)} for f in ER._filiais_estoque()],
         "nomes_filial": {f: _nome_filial(f) for f in _todas_filiais()},
         "capacidade": store.config("capacidade") or {},
+        "enderecos": store.config("enderecos") or {},
         "sem_recebimento": store.config("sem_recebimento", core.SEM_RECEBIMENTO_PADRAO),
         "dias_semana": core.DIAS_SEMANA,
         "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
@@ -296,7 +297,10 @@ def api_obter(neg_id):
             acoes.append(a)
         except ValueError:
             pass
+    of = store.oferta_da_negociacao(neg_id) if neg.get("tipo") == "oportunidade" else None
     return jsonify({"ok": True, "negociacao": _resumo_lista(neg), "motivos": motivos, "orcamento": orc,
+                    "oferta": {"id": of["id"], "validade": of["validade"],
+                               "vencida": oportunidade.vencida(of, core.agora_brt().date())} if of else None,
                     "alcada": alc, "conflitos": confl, "acoes": acoes,
                     "pode_editar": neg["status"] in core.ABERTOS and (eh_dono or q["papel"] == "gestor"),
                     "precisa_aval": bool(motivos) and not core.cobre_liberacao(
@@ -430,6 +434,13 @@ def api_acao(neg_id):
     acao, texto = body.get("acao"), (body.get("texto") or "").strip()[:1000]
     motivo_perda = body.get("motivo_perda")
     motivos = []
+    if acao == "fechar" and neg.get("tipo") == "oportunidade" and neg["status"] in core.ABERTOS:
+        of = store.oferta_da_negociacao(neg_id)
+        if of and oportunidade.vencida(of, core.agora_brt().date()):
+            venceu = core._dia(of["validade"]).strftime("%d/%m/%Y")
+            if body.get("confirmo_vencida") is not True:
+                return _erro(f"A oferta do fornecedor venceu em {venceu}. Confirme com ele antes de fechar.", 409)
+            texto = f"Oferta vencida em {venceu}: o fornecedor confirmou que mantém. {texto}".strip()
     if acao == "fechar" and neg["status"] in core.ABERTOS:
         motivos, _o, _a = _avaliar(neg["codcomprador"], float(neg.get("valor_nf") or 0), excluir=neg_id)
     try:
@@ -510,6 +521,14 @@ def api_config():
                 return _erro("Capacidade entre 0 e 999 entregas por dia.")
             cap[str(f)] = n or None
         store.config_set("capacidade", cap, q["id"])
+    if "enderecos" in body:                                        # vai no pedido da cotação (PDF do fornecedor)
+        conhecidas = set(_todas_filiais())
+        novo = dict(store.config("enderecos") or {})
+        for f, t in (body.get("enderecos") or {}).items():
+            if str(f) not in conhecidas:
+                return _erro(f"Filial {f} não existe.")
+            novo[str(f)] = " ".join(str(t or "").split())[:200] or None
+        store.config_set("enderecos", {k: v for k, v in novo.items() if v}, q["id"])
     if "sem_recebimento" in body:
         dias = sorted({int(core._f(d)) for d in body.get("sem_recebimento") or [] if 0 <= int(core._f(d)) <= 6})
         if len(dias) == 7:
@@ -573,6 +592,10 @@ def api_painel():
             precisa.append({"tipo": "cotacao_aval", "id": None, "cotacao_id": a["cotacao_id"], "valor": alt.get("total") or 0,
                             "titulo": f"Cotação \"{a['titulo']}\" espera o seu aval",
                             "texto": f"{a.get('comprador') or '—'} · " + "; ".join(m.get("texto", "") for m in (a.get("motivos_aval") or []))})
+        precisa.sort(key=lambda x: -(x.get("valor") or 0))
+    novas = store.ofertas_listar(q["codcomprador"] if q["papel"] == "comprador" else None, so_novas=True)
+    if novas:                                                     # lote oferecido pelo fornecedor (fase E)
+        precisa += [_pendencia_oferta(o) for o in novas]
         precisa.sort(key=lambda x: -(x.get("valor") or 0))
     ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
     negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
@@ -1015,6 +1038,173 @@ def api_cotacao_avisar_portal(cid):
     store.log(q["id"], "negociacao:cotacao_aviso_portal", {"cotacao": cid, "enviados": enviados, "falhas": len(falhas)})
     return jsonify({"ok": True, "enviados": enviados, "falhas": len(falhas), "motivo": falhas[0] if falhas else None,
                     "sem_contato": sem})
+
+
+# ───────────────────────── Oportunidades (fase E): o lote oferecido pelo fornecedor ─────────────────────────
+def _pendencia_oferta(o):
+    v = core._dia(o["validade"])
+    return {"tipo": "oferta", "id": None, "oferta_id": o["id"], "valor": oportunidade.totais(o)["total"],
+            "titulo": f"{o['fornecedor']} ofereceu um lote",
+            "texto": f"{_nome_comprador(o.get('codcomprador')) or 'sem comprador'} · {o['descricao']} · vale até {v.strftime('%d/%m')}"}
+
+
+def _unidade_da_filial(filial):
+    """Unidade do Compras que melhor representa a filial da oferta: a que só tem ela; senão, a menor
+    que a contém (a tela diz qual foi usada)."""
+    cand = [(len(u.get("estoque") or []), uid) for uid, u in ER.UNIDADES.items()
+            if str(filial) in [str(f) for f in u.get("estoque") or []]]
+    return min(cand)[1] if cand else ER.UNIDADE_PADRAO
+
+
+def _ficha_da_oferta(of):
+    """(produto, parâmetros, unidade) com os dados de AGORA do Gestão de Estoque, na unidade da filial da
+    oferta — não na que está selecionada na tela."""
+    uid = _unidade_da_filial(of["codfilial"])
+    if not of.get("codprod"):
+        return None, {}, uid
+    with current_app.test_request_context(f"/estoque/api/oferta?unidade={uid}&venda_periodo=90d"):
+        produtos, params, _f = ER._build_produtos()
+    return next((p for p in produtos if p["codprod"] == of["codprod"]), None), params, uid
+
+
+def _analisar_oferta(of):
+    p, params, uid = _ficha_da_oferta(of)
+    a = oportunidade.analisar(of, p, core._f(params.get("cobertura_total")) or None, core.agora_brt().date())
+    a["unidade"], a["unidade_nome"] = uid, (ER.UNIDADES.get(uid) or {}).get("nome") or uid
+    return a, p
+
+
+def _oferta_para_tela(o, hoje):
+    sit = oportunidade.situacao(o, hoje)
+    return {**{k: v for k, v in o.items() if k != "analise"}, **{k: round(v, 4) for k, v in oportunidade.totais(o).items()},
+            "situacao": sit, "situacao_rotulo": oportunidade.STATUS.get(sit, sit), "filial_nome": _nome_filial(o["codfilial"]),
+            "comprador": _nome_comprador(o.get("codcomprador"))}
+
+
+def _oferta_ou_erro(oid, q, mexer=False):
+    o = store.oferta_obter(oid)
+    dono = q["papel"] == "comprador" and o and q["codcomprador"] == o.get("codcomprador")
+    if not o or not (q["papel"] in ("gestor", "leitura") or dono):
+        return None, _erro("Oferta não encontrada.", 404)
+    if mexer:
+        if not (q["papel"] == "gestor" or dono):
+            return None, _erro("Seu acesso é de leitura.", 403)
+        if o["status"] != "nova":
+            return None, _erro("Esta oferta já foi respondida.", 409)
+    return o, None
+
+
+@bp.route("/api/oportunidades")
+def api_ofertas():
+    q = _quem()
+    hoje = core.agora_brt().date()
+    L = store.ofertas_listar(q["codcomprador"] if q["papel"] == "comprador" else None)
+    return jsonify({"ok": True, "ofertas": [_oferta_para_tela(o, hoje) for o in L]})
+
+
+@bp.route("/api/oportunidades/<int:oid>")
+def api_oferta(oid):
+    """A oferta com a análise de AGORA; a já aceita/recusada mostra a análise do dia da decisão."""
+    q = _quem()
+    o, erro = _oferta_ou_erro(oid, q)
+    if erro:
+        return erro
+    hoje = core.agora_brt().date()
+    nova = o["status"] == "nova"
+    analise = _analisar_oferta(o)[0] if nova else o.get("analise")
+    pode = nova and q["papel"] != "leitura"
+    return jsonify({"ok": True, "oferta": _oferta_para_tela(o, hoje), "analise": analise,
+                    "pode_decidir": pode, "pode_aceitar": pode and bool(o.get("codprod")) and not oportunidade.vencida(o, hoje)})
+
+
+@bp.route("/api/oportunidades/<int:oid>/produto", methods=["PUT"])
+def api_oferta_produto(oid):
+    """O comprador liga a oferta descrita em texto ao produto do cadastro (aí sai a análise)."""
+    q = _quem()
+    o, erro = _oferta_ou_erro(oid, q, mexer=True)
+    if erro:
+        return erro
+    cod = int(core._f((request.get_json(silent=True) or {}).get("codprod")))
+    cad = ER._cadastro_produtos().get(cod)
+    if not cad:
+        return _erro("Produto não encontrado.")
+    store.oferta_ligar_produto(oid, cod, (cad.get("DESCRICAO") or "").strip() or f"PRODUTO {cod}")
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/oportunidades/<int:oid>/recusar", methods=["POST"])
+def api_oferta_recusar(oid):
+    q = _quem()
+    o, erro = _oferta_ou_erro(oid, q, mexer=True)
+    if erro:
+        return erro
+    motivo = str((request.get_json(silent=True) or {}).get("motivo") or "").strip()[:300]
+    if len(motivo) < 3:
+        return _erro("Escreva o motivo da recusa (fica só aqui dentro).")
+    try:
+        analise = _analisar_oferta(o)[0]
+    except Exception as e:                                         # noqa: BLE001 — recusar não depende do ERP
+        print(f"[negociacao] análise da oferta {oid} indisponível ({e}).")
+        analise = None
+    if not store.oferta_decidir(oid, "recusada", q, motivo, analise):
+        return _erro("Esta oferta já foi respondida.", 409)
+    store.log(q["id"], "negociacao:oferta_recusada", {"oferta": oid})
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/oportunidades/<int:oid>/aceitar", methods=["POST"])
+def api_oferta_aceitar(oid):
+    """Aceitar = virar NEGOCIAÇÃO do tipo Oportunidade, já preenchida, pela mesma regra de aval. A
+    análise é refeita aqui: se apareceu alerta que a tela não mostrou (`vistos`), devolve 409 para o
+    comprador olhar de novo. O custo gravado é o da MERCADORIA (é o que vai na planilha do ERP); o
+    frete vai escrito na observação e na conversa."""
+    q = _quem()
+    o, erro = _oferta_ou_erro(oid, q, mexer=True)
+    if erro:
+        return erro
+    hoje = core.agora_brt().date()
+    if oportunidade.vencida(o, hoje):
+        return _erro("A oferta venceu e não pode mais ser aceita.", 409)
+    if not o.get("codprod"):
+        return _erro("Ligue a oferta a um produto do cadastro antes de aceitar.")
+    body = request.get_json(silent=True) or {}
+    forn = ER._cadastro_fornecedores().get(o["codfornec"])
+    if not forn:
+        return _erro("Fornecedor não encontrado no cadastro.")
+    a, p = _analisar_oferta(o)
+    novos = oportunidade.mudou(body.get("vistos"), a["sinais"])
+    if novos:
+        return jsonify({"ok": False, "mudou": True, "error": "Os dados mudaram desde que você abriu: "
+                        + " ".join(x["texto"] for x in novos)}), 409
+    p = p or {}
+    frete = "sem frete" if o.get("sem_frete") else f"frete de R$ {core._br(o.get('frete'), 2)} por fora do custo"
+    dados = _dados({"codcomprador": body.get("codcomprador") or o.get("codcomprador"), "tipo": "oportunidade",
+                    "unidade": a["unidade"], "filial_entrega": o["codfilial"], "prazo_resposta": o["validade"],
+                    "entrega_prevista": (hoje + timedelta(days=int(o.get("prazo_dias") or 0))).isoformat(),
+                    "obs": " · ".join(x for x in (f"Oferta nº {oid} do portal", frete, o.get("condicao_pgto"),
+                                                  f"entrega em {o['prazo_dias']} dias" if o.get("prazo_dias") is not None else None,
+                                                  o.get("obs")) if x)}, q, forn, o["codfornec"])
+    if not dados["codcomprador"]:
+        return _erro("Fornecedor sem comprador no cadastro do ERP: defina o comprador dele antes de aceitar.")
+    itens = core.limpar_itens([{"codprod": o["codprod"], "descricao": o["descricao"], "qt_un": a["qt_un"], "custo_un": a["preco_un"],
+                                "custo_ref": p.get("custo_ult_ent") or p.get("custo_unit"), "preco_venda": p.get("preco_venda"),
+                                "qtunitcx": p.get("caixa") or p.get("qtunitcx"), "perc_ipi": p.get("perc_ipi"), "perc_st": p.get("perc_st")}])
+    val = core.valores(itens)
+    motivos, _orc, _alc = _avaliar(dados["codcomprador"], val["nf"])
+    status = core.status_ao_salvar("conversa", motivos, val["nf"], None)
+    if not store.oferta_decidir(oid, "aceita", q, None, a):         # reserva a oferta ANTES de criar: nunca duas
+        return _erro("Esta oferta já foi respondida.", 409)
+    try:
+        cob = f" Cobertura: {a['cobertura_atual']} para {a['cobertura_com']} dias." if a.get("cobertura_com") is not None else ""
+        neg_id = store.criar(dados, itens, val, status, q,
+                             f"Oferta nº {oid} do fornecedor aceita para negociar ({frete}).{cob}"
+                             + (f" Vai para o gestor: {_texto_motivos(motivos)}." if motivos else ""))
+    except Exception:
+        store.oferta_reabrir(oid)                                   # não virou negociação: volta para a fila
+        raise
+    store.oferta_ligar_negociacao(oid, neg_id)
+    store.log(q["id"], "negociacao:oferta_aceita", {"oferta": oid, "negociacao": neg_id})
+    return jsonify({"ok": True, "negociacao_id": neg_id, "status": status})
 
 
 @bp.route("/api/cotacoes/<int:cid>/fornecedores/<int:fid>/precos", methods=["POST"])

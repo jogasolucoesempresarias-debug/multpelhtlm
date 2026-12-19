@@ -43,8 +43,17 @@
   .etq.fim { background: #eef0f3; color: var(--suave); }
   .seta { color: var(--acento); font-weight: 600; white-space: nowrap; font-size: .92rem; }
   label.t { display: block; font-size: .88rem; color: var(--suave); margin: 0 0 6px; }
-  input[type=email] { width: 100%; font: inherit; font-size: 1.05rem; padding: 13px 12px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); margin-bottom: 12px; }
-  input:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
+  input[type=email], .campo input, .campo select, .campo textarea { width: 100%; font: inherit; font-size: 1.05rem; padding: 13px 12px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); margin-bottom: 12px; }
+  .dois { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; align-items: end; }
+  .dois > div { min-width: 0; }
+  .marca { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: .95rem; }
+  .marca input { width: 20px; height: 20px; }
+  .conta { background: #e8f1fb; color: #0b4a8a; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: .92rem; }
+  .linha-h2 { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 22px 0 8px; }
+  .linha-h2 h2 { margin: 0; }
+  .voltar { display: inline-block; margin-bottom: 10px; color: var(--acento); font-weight: 600; text-decoration: none; font-size: .92rem; }
+  [hidden] { display: none !important; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
   button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; cursor: pointer; }
   button.largo { width: 100%; }
   button.leve { background: #eef2f7; color: var(--texto); padding: 8px 14px; font-size: .88rem; }
@@ -160,10 +169,86 @@
           <div><div class="nome">Pedido ${esc(p.n_pedido)}</div><div class="sub">${esc(p.fornecedor)} · ${dataBR(p.data)}${p.cotacao ? ' · cotação ' + esc(p.cotacao) : ''}</div></div>
           <div style="text-align:right"><div class="num nome">${p.valor != null ? brl(p.valor) : ''}</div><a class="pdf" href="/fornecedor/api/pedidos/${p.id}.pdf" target="_blank" rel="noopener">PDF</a></div></div>`).join('')
         : '<div class="cartao vazio">Nenhum pedido de cotação ainda.</div>');
+      const ofs = neg.ofertas || [];
+      html += `<div class="linha-h2"><h2>Minhas ofertas</h2><button class="leve" id="oferecer">＋ Oferecer lote</button></div>` + (ofs.length ? ofs.map(o => `<div class="cartao">
+          <div style="display:flex;justify-content:space-between;gap:12px"><div><div class="nome">${esc(o.descricao)}</div>
+            <div class="sub">${esc(o.fornecedor)} · ${esc(o.filial)} · ${o.qt_emb}${o.emb_qt > 1 ? ' embalagens de ' + o.emb_qt : ' unidades'} a ${brl(o.preco_emb)} · vale até ${dataBR(o.validade)}</div>${situOferta(o)}</div>
+            <div style="text-align:right"><div class="num nome">${brl(o.total)}</div>${o.situacao === 'nova' ? `<a class="pdf" href="#" data-retirar="${o.id}">Retirar</a>` : ''}</div></div></div>`).join('')
+        : '<div class="cartao vazio">Tem um lote com preço bom? Ofereça aqui: o comprador recebe na hora.</div>');
       if (outras.length) html += `<h2>Cotações encerradas</h2>` + outras.map(c => `<div class="cartao">
           <div class="nome">${esc(c.titulo)}</div><div class="sub">${esc(c.fornecedor)} · encerrou em ${c.encerrada_em ? quando(c.encerrada_em) : prazoTxt(c)}</div>${situ(c)}</div>`).join('');
     }
     $('#tela').innerHTML = html || '<div class="cartao vazio">Nada por aqui ainda.</div>';
+    const of = $('#oferecer'); if (of) of.onclick = () => telaOferta(j, neg);
+    document.querySelectorAll('[data-retirar]').forEach(a => a.onclick = async e => {
+      e.preventDefault();
+      if (!confirm('Retirar esta oferta? O comprador deixa de vê-la como aberta.')) return;
+      const { status: st, j: r } = await api(`/fornecedor/api/ofertas/${a.dataset.retirar}/retirar`, {});
+      await inicio();
+      aviso(st === 200 ? 'ok' : 'erro', st === 200 ? 'Oferta retirada.' : esc(r.error || 'Não foi possível agora.'));
+    });
+  }
+
+  // ── 4. oferecer um lote ──
+  function situOferta(o) {
+    const m = { nova: ['pend', 'esperando o comprador'], aceita: ['ok', 'aceita · ' + (o.negocio || 'em negociação')], recusada: ['fim', 'recusada'],
+                retirada: ['fim', 'retirada por você'], vencida: ['fim', 'venceu sem resposta'] }[o.situacao] || ['fim', o.situacao];
+    return `<span class="etq ${m[0]}">${esc(m[1])}</span>`;
+  }
+  const lerNum = t => { t = String(t || '').trim().replace(/[R$\s]/g, ''); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); const v = Number(t); return isFinite(v) ? v : NaN; };
+
+  async function telaOferta(j, neg) {
+    aviso('', '');
+    const { j: pj } = await api('/fornecedor/api/produtos');
+    const L = (pj && pj.produtos) || [], hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const op = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
+    $('#titulo').textContent = 'Oferecer um lote';
+    $('#tela').innerHTML = `<a href="#" class="voltar" id="volta">‹ Voltar</a><div class="cartao campo">
+        ${j.fornecedores.length > 1 ? `<label class="t" for="o-forn">Fornecedor</label><select id="o-forn">${j.fornecedores.map(f => op(f.codfornec, f.fornecedor || f.codfornec)).join('')}</select>` : ''}
+        ${neg.filiais.length > 1 ? `<label class="t" for="o-fil">Loja de entrega</label><select id="o-fil">${neg.filiais.map(f => op(f.codfilial, f.nome)).join('')}</select>` : ''}
+        <label class="t" for="o-prod">Produto</label><select id="o-prod">${op('', 'Escolha…')}${L.map(p => op(p.codprod, p.descricao)).join('')}${op('cod', 'Outro: tenho o código do mercado')}${op('desc', 'Outro: vou descrever')}</select>
+        <div id="o-cod-l" hidden><label class="t" for="o-cod">Código do produto no mercado (está no pedido de compra)</label><input id="o-cod" inputmode="numeric" maxlength="9"><div class="sub" id="o-cod-r" style="margin:-6px 0 12px"></div></div>
+        <div id="o-desc-l" hidden><label class="t" for="o-desc">Descreva o produto</label><input id="o-desc" maxlength="200" placeholder="marca, tipo e tamanho"></div>
+        <div class="dois"><div><label class="t" for="o-emb">Unidades por embalagem</label><input id="o-emb" inputmode="numeric" placeholder="ex.: 12"></div>
+          <div><label class="t" for="o-qt">Embalagens no lote</label><input id="o-qt" inputmode="numeric" placeholder="ex.: 100"></div></div>
+        <label class="t" for="o-preco">Preço da embalagem (R$)</label><input id="o-preco" inputmode="decimal" placeholder="0,00">
+        <label class="marca"><input type="checkbox" id="o-sem"> Sem frete</label>
+        <div id="o-frete-l"><label class="t" for="o-frete">Frete do lote (R$)</label><input id="o-frete" inputmode="decimal" placeholder="0,00"></div>
+        <div class="conta" id="o-conta" hidden></div>
+        <div class="dois"><div><label class="t" for="o-prazo">Entrega em (dias)</label><input id="o-prazo" inputmode="numeric" placeholder="ex.: 3"></div>
+          <div><label class="t" for="o-val">Oferta vale até</label><input id="o-val" type="date" min="${hoje}"></div></div>
+        <label class="t" for="o-pgto">Condição de pagamento (opcional)</label><input id="o-pgto" maxlength="120" placeholder="ex.: 28 dias">
+        <label class="t" for="o-obs">Recado para o comprador (opcional)</label><textarea id="o-obs" rows="2" maxlength="500"></textarea>
+        <button class="largo" id="o-enviar">Enviar oferta</button></div>`;
+    window.scrollTo(0, 0);
+    const v = id => ($('#' + id) ? $('#' + id).value.trim() : '');
+    const n = id => lerNum(v(id));                         // número já lido ("1.000" = mil, como a conta mostra)
+    const conta = () => {
+      const e = lerNum(v('o-emb')), q = lerNum(v('o-qt')), p = lerNum(v('o-preco')), sem = $('#o-sem').checked, f = sem ? 0 : (lerNum(v('o-frete')) || 0);
+      $('#o-frete-l').hidden = sem;
+      const ok = e > 0 && q > 0 && p > 0; $('#o-conta').hidden = !ok;
+      if (ok) $('#o-conta').innerHTML = `${(e * q).toLocaleString('pt-BR')} unidades · <b>${brl(p * q + f)}</b> no total · ${brl((p * q + f) / (e * q))} por unidade${f ? ', com frete' : ''}`;
+    };
+    ['o-emb', 'o-qt', 'o-preco', 'o-frete'].forEach(i => { $('#' + i).oninput = conta; }); $('#o-sem').onchange = conta;
+    $('#o-prod').onchange = () => { aviso('', ''); $('#o-cod-l').hidden = v('o-prod') !== 'cod'; $('#o-desc-l').hidden = v('o-prod') !== 'desc'; };
+    $('#o-cod').onchange = async () => {
+      const cod = v('o-cod'); if (!cod) { $('#o-cod-r').textContent = ''; return; }
+      const { j: r } = await api('/fornecedor/api/produtos?cod=' + encodeURIComponent(cod));
+      $('#o-cod-r').innerHTML = r.ok ? `<b>${esc(r.descricao)}</b> — é este?` : esc(r.error || 'Não foi possível conferir.');
+    };
+    $('#volta').onclick = e => { e.preventDefault(); inicio(); };
+    $('#o-enviar').onclick = async () => {
+      const sel = v('o-prod');
+      if (!sel) { aviso('erro', 'Escolha o produto.'); window.scrollTo(0, 0); return; }
+      $('#o-enviar').disabled = true;
+      const { status, j: r } = await api('/fornecedor/api/ofertas', {
+        codfornec: v('o-forn') || j.fornecedores[0].codfornec, codfilial: v('o-fil') || (neg.filiais[0] || {}).codfilial,
+        codprod: sel === 'cod' ? v('o-cod') || '0' : sel === 'desc' ? null : sel, descricao: sel === 'desc' ? v('o-desc') : null,
+        emb_qt: n('o-emb'), qt_emb: n('o-qt'), preco_emb: n('o-preco'), sem_frete: $('#o-sem').checked, frete: n('o-frete'),
+        prazo_dias: n('o-prazo'), validade: v('o-val'), condicao_pgto: v('o-pgto'), obs: v('o-obs') });
+      if (status !== 200) { $('#o-enviar').disabled = false; aviso('erro', esc(r.error || 'Não foi possível enviar agora.')); window.scrollTo(0, 0); return; }
+      await inicio(); aviso('ok', 'Oferta enviada. O comprador já consegue ver.'); window.scrollTo(0, 0);
+    };
   }
 
   $('#sair').onclick = async () => { await api('/fornecedor/api/sair', {}); aviso('ok', 'Você saiu do portal.'); telaEntrar(); };

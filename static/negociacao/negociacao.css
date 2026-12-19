@@ -53,7 +53,7 @@ body:has(.neg-view.active) .comprador-box:has(#f-comprador) { display: none; }
 .neg-acoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .neg-perda { display: flex; gap: 8px; margin-top: 8px; }
 .neg-rodape .btn[hidden], .neg-perda[hidden] { display: none; }   /* o display:flex acima anularia o atributo hidden */
-.neg-perda select { flex: 1; }
+.neg-perda select, .neg-perda input { flex: 1; }
 .neg-hist { list-style: none; margin: 0; padding: 0; font-size: .8rem; }
 .neg-hist li { padding: 9px 0; border-top: 1px solid var(--border); }
 .neg-hist li:first-child { border-top: 0; }
@@ -186,6 +186,8 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 .neg-cap-box { margin-top: 12px; flex-wrap: wrap; }
 .neg-cap-l { display: inline-flex; gap: 6px; align-items: center; font-size: .8rem; }
 .neg-cap { width: 70px; }
+.neg-end { display: grid; grid-template-columns: 180px 1fr; gap: 10px; align-items: center; margin-bottom: 8px; font-size: .82rem; }
+@media (max-width: 700px) { .neg-end { grid-template-columns: 1fr; gap: 4px; } }
 .neg-pr.t-dia_lotado { border-left-color: var(--red); }
 @media (max-width: 1100px) { .neg-ent-l { grid-template-columns: 1fr; } }
 .neg-dif { margin: 8px 0 0; padding-left: 18px; }

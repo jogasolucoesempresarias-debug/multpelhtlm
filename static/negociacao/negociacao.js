@@ -20,6 +20,7 @@
     ['neg_painel', 'Painel do gestor'],
     ['neg_lista', 'Negociações'],
     ['neg_cotacoes', 'Cotações'],
+    ['neg_ofertas', 'Oportunidades'],
     ['neg_conferencia', 'Conferência com o ERP'],
   ];
 
@@ -256,6 +257,7 @@
     (j.conflitos.produto || []).forEach(x => alertas.push(`<div class="neg-alerta a-ruim"><b>Mesmo produto em outra negociação:</b> ${esc(x.fornecedor)}, com ${esc(x.comprador || '—')} (${R0(x.valor_nf)}). Fechar as duas pode dobrar a compra.</div>`));
     if ((j.conflitos.categoria || []).length) alertas.push(`<div class="neg-alerta">Na mesma categoria também estão em negociação: ${j.conflitos.categoria.map(x => `${esc(x.fornecedor)} (${esc(x.comprador || '—')})`).join(', ')}.</div>`);
     if (aberta && n.prazo_resposta && n.prazo_resposta.slice(0, 10) < hojeISO()) alertas.push(`<div class="neg-alerta a-ruim">O prazo de resposta venceu em ${dataBR(n.prazo_resposta)}.</div>`);
+    if (aberta && j.oferta && j.oferta.vencida) alertas.push(`<div class="neg-alerta a-ruim"><b>A oferta do fornecedor venceu em ${dataBR(j.oferta.validade)}.</b> Confirme com ele se mantém antes de fechar.</div>`);
     const o = j.orcamento, a = j.alcada;
     const acoes = (j.acoes || []).filter(x => x !== 'comentar');
     dr.innerHTML = `<span class="d-close">×</span>
@@ -309,16 +311,22 @@
       toast('Feito ✓'); NEG.lista = []; await abrirDetalhe(n.id); if (S.view === 'neg_lista') renderLista(); if (S.view === 'neg_painel') renderPainel();
       return true;
     };
+    // oferta vencida: pergunta ANTES de abrir o pedido (o servidor também recusa sem a confirmação)
+    const ofertaOk = () => {
+      if (!j.oferta || !j.oferta.vencida) return true;
+      n.confirmo_vencida = confirm(`A oferta venceu em ${dataBR(j.oferta.validade)}. O fornecedor confirmou que mantém as condições?`);
+      return n.confirmo_vencida;
+    };
     dr.querySelectorAll('[data-acao]').forEach(b => b.onclick = () => {
       const a = b.dataset.acao;
       if (a === 'editar') { closeDrawer(); abrirForm(n); return; }
       if (a === 'nao_fechou') { $('#neg-perda').hidden = false; $('#neg-motivo').focus(); return; }
       if (a === 'renegociar' && !texto()) { toast('Escreva a orientação para o comprador na conversa.', true); $('#neg-texto').focus(); return; }
-      if (a === 'fechar') { fecharComPedido(n); return; }
+      if (a === 'fechar') { if (ofertaOk()) fecharComPedido(n); return; }
       agir(a);
     });
     const po = $('#neg-perda-ok'); if (po) po.onclick = () => { const m = $('#neg-motivo').value; if (!m) { toast('Escolha o motivo.', true); return; } agir('nao_fechou', { motivo_perda: m }); };
-    const fs = $('#neg-fechar-sem'); if (fs) fs.onclick = e => { e.preventDefault(); if (confirm('Fechar sem gerar o pedido de compra aqui?')) agir('fechar'); };
+    const fs = $('#neg-fechar-sem'); if (fs) fs.onclick = e => { e.preventDefault(); if (ofertaOk() && confirm('Fechar sem gerar o pedido de compra aqui?')) agir('fechar', { confirmo_vencida: !!n.confirmo_vencida }); };
     const co = $('#neg-coment-ok'); if (co) co.onclick = () => { if (!texto()) return; agir('comentar'); };
     const ti = $('#neg-texto'); if (ti) ti.onkeydown = e => { if (e.key === 'Enter' && texto()) agir('comentar'); };
     if (n.status === 'fechada') pintarErp(n);
@@ -379,7 +387,7 @@
       fornecedor: n.fornecedor, codfornec: n.codfornec, itens,
       onLancado: async pid => {
         try {
-          await enviar(`/negociacao/api/negociacoes/${n.id}/acao`, { acao: 'fechar', pedido_id: pid, texto: pid ? `Pedido de compra nº ${pid} lançado.` : '' });
+          await enviar(`/negociacao/api/negociacoes/${n.id}/acao`, { acao: 'fechar', pedido_id: pid, confirmo_vencida: !!n.confirmo_vencida, texto: pid ? `Pedido de compra nº ${pid} lançado.` : '' });
           toast('Negócio fechado e pedido lançado ✓');
         } catch (e) { toast('Pedido lançado, mas a negociação não fechou: ' + e.message, true); }
         NEG.lista = []; if (S.view === 'neg_lista') renderLista(); if (S.view === 'neg_painel') renderPainel();
@@ -883,6 +891,7 @@
       const it = p.precisa[+x.dataset.i];
       const ir = () => {
         if (it.tipo === 'cotacao_aval') { abrirCotacao(it.cotacao_id); }
+        else if (it.tipo === 'oferta') { abrirOferta(it.oferta_id); }
         else if (it.tipo === 'dia_lotado') { NEG.diaSel = { filial: it.filial, data: it.data }; pintarEntregas(c, gestor); const pe = $('#neg-entregas'); if (pe) pe.scrollIntoView({ behavior: 'smooth' }); }
         else if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
         else abrirDetalhe(it.id);
@@ -967,11 +976,24 @@
           <td class="r"><input type="text" inputmode="decimal" class="neg-alc" value="${x.alcada ? int(x.alcada) : ''}" placeholder="${p.alcada_padrao ? 'padrão ' + int(p.alcada_padrao) : 'não definida'}"></td>
           <td><input type="checkbox" class="neg-sem" ${x.sem_limite ? 'checked' : ''}></td>
           <td><button class="btn sm neg-alc-ok">Salvar</button></td></tr>`; }).join('')}
-      </tbody></table></div></div>`;
+      </tbody></table></div></div>${enderecosEditaveis()}`;
+  }
+
+  // endereço de cada loja: é o "Entregar em" do pedido que o fornecedor recebe
+  function enderecosEditaveis() {
+    const c = NEG.ctx || {}, nomes = Object.entries(c.nomes_filial || {}), end = c.enderecos || {};
+    return nomes.length ? `<div class="panel" id="neg-ends"><h3>Endereço de entrega de cada loja</h3>
+      <div class="muted neg-mini" style="margin-bottom:8px">Vai no pedido que o fornecedor recebe. Em branco, sai o endereço da empresa.</div>
+      ${nomes.map(([f, n]) => `<label class="neg-end"><span>${esc(n)}</span><input type="text" class="search" maxlength="200" data-end="${esc(f)}" value="${esc(end[f] || '')}" placeholder="rua, número, bairro, cidade, CEP"></label>`).join('')}
+      <button class="btn sm" id="neg-ends-ok">Salvar</button></div>` : '';
   }
 
   function ligarCompradores(p) {
     const box = $('#neg-comps'); if (!box) return;
+    const be = $('#neg-ends-ok'); if (be) be.onclick = async () => {
+      const e = {}; document.querySelectorAll('#neg-ends [data-end]').forEach(i => { e[i.dataset.end] = i.value; });
+      try { await enviar('/negociacao/api/config', { enderecos: e }, 'PUT'); NEG.ctx = null; toast('Endereços salvos ✓'); renderPainel(); } catch (x) { toast(x.message, true); }
+    };
     $('#neg-padrao-ok').onclick = async () => {
       try { await enviar('/negociacao/api/config', { alcada_padrao: num($('#neg-padrao').value) || null }, 'PUT'); NEG.ctx = null; toast('Alçada padrão salva ✓'); renderPainel(); }
       catch (e) { toast(e.message, true); }
@@ -1032,6 +1054,85 @@
       pintarContatos(c);
       el.querySelectorAll('[data-cot]').forEach(tr => { tr.onclick = () => abrirCotacao(+tr.dataset.cot); tr.onkeydown = e => { if (e.key === 'Enter') abrirCotacao(+tr.dataset.cot); }; });
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as cotações (${esc(e.message)}).</div>`; }
+  }
+
+  // ═════════════════════════ OPORTUNIDADES (o lote que o fornecedor oferece pelo portal) ═════════════════════════
+  const SIT_OF = { nova: 's-gestor', aceita: 's-fechada', recusada: 's-perdida', retirada: '', vencida: 's-perdida' };
+  async function renderOfertas() {
+    const el = $('#v-neg_ofertas');
+    if (!el.dataset.pronto) el.innerHTML = LOADER;
+    try {
+      const [, j] = await Promise.all([contexto(), getJSON('/negociacao/api/oportunidades')]);
+      el.dataset.pronto = '1';
+      const L = j.ofertas || [];
+      el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Oportunidades</h2>
+          <div class="muted">Lotes que os fornecedores ofereceram pelo portal. Abra para ver quanto tempo de estoque o lote dá, o custo com frete e a margem, e decida.</div></div></div>
+        ${L.length ? `<div class="tbl-wrap"><table class="neg-tabela"><thead><tr><th>Oferta</th><th>Situação</th><th>Fornecedor</th><th>Entrega em</th>
+          <th class="r">Unidades</th><th class="r">Custo un. com frete</th><th class="r">Total</th><th>Vale até</th></tr></thead><tbody>
+          ${L.map(o => `<tr class="neg-linha" data-of="${o.id}" tabindex="0"><td><b>${esc(o.descricao)}</b><div class="neg-sub">${o.codprod ? 'código ' + o.codprod : 'sem produto ligado'} · ${dataBR(o.criado_em)}${o.contato ? ' · ' + esc(o.contato) : ''}</div></td>
+            <td><span class="neg-st ${SIT_OF[o.situacao] || ''}">${esc(o.situacao_rotulo)}</span></td><td>${esc(o.fornecedor)}<div class="neg-sub">${esc(o.comprador || 'sem comprador')}</div></td><td>${esc(o.filial_nome)}</td>
+            <td class="r num">${int(o.qt_un)}</td><td class="r num">${money(o.custo_un)}</td><td class="r num">${R0(o.total)}</td>
+            <td>${dataBR(o.validade)}</td></tr>`).join('')}
+          </tbody></table></div>` : `<div class="empty">Nenhuma oferta ainda. O fornecedor oferece em <b>${esc(location.host)}/fornecedor</b>; cadastre quem entra na aba Cotações, em "Fornecedores no portal".</div>`}`;
+      el.querySelectorAll('[data-of]').forEach(tr => { const ir = () => abrirOferta(+tr.dataset.of); tr.onclick = ir; tr.onkeydown = e => { if (e.key === 'Enter') ir(); }; });
+    } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as oportunidades (${esc(e.message)}).</div>`; }
+  }
+
+  async function abrirOferta(id) {
+    telaCot(LOADER);
+    let j;
+    const volta = () => { fecharCot(); if (S.view === 'neg_painel') renderPainel(); else if (S.view === 'neg_ofertas') renderOfertas(); };
+    try { j = await getJSON('/negociacao/api/oportunidades/' + id); }
+    catch (e) { telaCot(`<div class="empty">${esc(e.message)}</div><div class="neg-rodape"><button class="btn" id="of-fechar">Fechar</button></div>`); $('#of-fechar').onclick = volta; return; }
+    const o = j.oferta, a = j.analise;
+    const dias = v => v == null ? 'não calculável' : int(v) + (v === 1 ? ' dia' : ' dias');
+    const NIVEL = { ruim: 'a-ruim', bom: 'a-ok', atencao: '' };
+    const cor = { ruim: 'var(--red)', bom: 'var(--green)' };
+    const tem = c => a && (a.sinais || []).some(s => s.codigo === c);
+    telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${esc(o.descricao)}</h2>
+        <div class="muted">Oferta nº ${o.id} de ${esc(o.fornecedor)}${o.contato ? ' (' + esc(o.contato) + ')' : ''} · enviada em ${horaBR(o.criado_em)} · comprador ${esc(o.comprador || 'não definido')}</div>
+        <div style="margin-top:6px"><span class="neg-st ${SIT_OF[o.situacao] || ''}">${esc(o.situacao_rotulo)}</span>${o.motivo_recusa ? ` <span class="muted">${esc(o.motivo_recusa)}</span>` : ''}${o.decidido_nome && o.situacao !== 'nova' ? ` <span class="muted neg-mini">por ${esc(o.decidido_nome)} em ${horaBR(o.decidido_em)}</span>` : ''}</div></div>
+        <button class="btn" id="of-fechar">✕ Fechar</button></div>
+      ${a && !a.sem_analise ? `<div class="kpi-grid">
+        ${kpiSimples('Cobertura', `${dias(a.cobertura_atual)}${a.cobertura_com != null ? ' → ' + dias(a.cobertura_com) : ''}`, tem('excesso') ? cor.ruim : null,
+          `${esc(a.unidade_nome || '')}: ${int(a.disponivel)} un, giro de ${dec(a.giro_dia, 1)} por dia${a.cobertura_com_aberto != null ? ` · com os ${int(a.pedido_aberto)} já pedidos: ${dias(a.cobertura_com_aberto)}` : ''}`)}
+        ${kpiSimples('Custo por unidade, com frete', money(a.custo_un), tem('custo_acima') ? cor.ruim : tem('custo_abaixo') ? cor.bom : null,
+          a.custo_ref ? `${a.custo_ref_fonte === 'cadastro' ? 'custo do cadastro' : 'última entrada'} ${money(a.custo_ref)}${a.custo_ref_data ? ' em ' + dataBR(a.custo_ref_data) : ''}` : 'sem custo anterior para comparar')}
+        ${kpiSimples('Margem estimada', a.margem_pct == null ? '—' : dec(a.margem_pct, 1) + '%', tem('margem_negativa') ? cor.ruim : null,
+          a.preco_venda ? `venda média ${money(a.preco_venda)} (${esc(a.venda_periodo)}) · antes de tributos e despesas` : 'sem venda recente')}
+        ${kpiSimples('Total do lote', R0(a.total), null, `${int(a.qt_un)} un · mercadoria ${R0(a.mercadorias)} · ${a.frete ? 'frete ' + R0(a.frete) : 'sem frete'}`)}
+      </div>` : ''}
+      ${a ? (a.sinais || []).map(s => `<div class="neg-alerta ${NIVEL[s.nivel] || ''}">${esc(s.texto)}</div>`).join('') : '<div class="neg-alerta">Análise não guardada.</div>'}
+      ${j.pode_decidir && !o.codprod ? `<div class="panel"><h3>Qual é o produto no cadastro?</h3><div class="neg-busca-l"><input type="text" id="of-prod" class="search" placeholder="buscar produto por nome ou código…" autocomplete="off"><div id="of-prod-res" class="neg-sugestoes"></div></div></div>` : ''}
+      <div class="panel"><h3>O que o fornecedor ofereceu</h3><div class="neg-det-grid">
+        <div><span class="muted">Lote</span><b>${int(o.qt_emb)} ${+o.emb_qt > 1 ? '× ' + int(o.emb_qt) + ' = ' + int(o.qt_un) + ' unidades' : 'unidades'}</b></div>
+        <div><span class="muted">Preço</span><b>${money(o.preco_emb)}${+o.emb_qt > 1 ? ' por embalagem (' + money(o.preco_un) + ' a unidade)' : ' por unidade'}</b></div>
+        <div><span class="muted">Frete</span><b>${o.sem_frete ? 'sem frete' : money(o.frete)}</b></div>
+        <div><span class="muted">Pagamento</span><b>${esc(o.condicao_pgto || 'não informado')}</b></div>
+        <div><span class="muted">Entrega</span><b>${o.prazo_dias != null ? int(o.prazo_dias) + ' dias · ' : ''}${esc(o.filial_nome)}</b></div>
+        <div><span class="muted">Vale até</span><b>${dataBR(o.validade)}</b></div>
+        ${o.obs ? `<div style="grid-column:1/-1"><span class="muted">Recado</span><b>${esc(o.obs)}</b></div>` : ''}</div></div>
+      ${j.pode_decidir ? `<div id="of-recusa" class="neg-perda" hidden><input type="text" id="of-motivo" maxlength="300" class="search" placeholder="Por que não interessa? (fica só aqui dentro)"><button class="btn" id="of-recusa-ok">Confirmar recusa</button></div>` : ''}
+      <div class="neg-rodape">${j.pode_decidir ? `<button class="btn" id="of-recusar">Recusar</button>${j.pode_aceitar ? '<button class="btn primary" id="of-aceitar">Aceitar e negociar</button>' : ''}` : ''}
+        ${o.negociacao_id ? '<button class="btn primary" id="of-neg">Abrir a negociação</button>' : ''}</div>`);
+    $('#of-fechar').onclick = volta;
+    const abrirNeg = nid => { fecharCot(); NEG.lista = []; S.view = 'neg_lista'; render(); abrirDetalhe(nid); };
+    const on = $('#of-neg'); if (on) on.onclick = () => abrirNeg(o.negociacao_id);
+    const pr = $('#of-prod'); if (pr) typeahead(pr, $('#of-prod-res'), async q => (await getJSON('/estoque/api/busca?' + qs({ q }))).produtos || [],
+      x => `<b>${esc(x.descricao)}</b> <span class="muted">· ${x.codprod}</span>`, async x => {
+      try { await enviar(`/negociacao/api/oportunidades/${id}/produto`, { codprod: x.codprod }, 'PUT'); abrirOferta(id); } catch (e) { toast(e.message, true); }
+    });
+    const rc = $('#of-recusar'); if (rc) rc.onclick = () => { $('#of-recusa').hidden = false; $('#of-motivo').focus(); };
+    const ro = $('#of-recusa-ok'); if (ro) ro.onclick = async () => {
+      try { await enviar(`/negociacao/api/oportunidades/${id}/recusar`, { motivo: $('#of-motivo').value.trim() }); toast('Oferta recusada ✓'); volta(); } catch (e) { toast(e.message, true); }
+    };
+    const ac = $('#of-aceitar'); if (ac) ac.onclick = async () => {
+      ac.disabled = true;
+      try {
+        const r = await enviar(`/negociacao/api/oportunidades/${id}/aceitar`, { vistos: (a.sinais || []).map(s => s.codigo) });
+        toast(r.status === 'gestor' ? 'Virou negociação e foi ao gestor ✓' : 'Virou negociação ✓'); abrirNeg(r.negociacao_id);
+      } catch (e) { toast(e.message, true); abrirOferta(id); }        // dados mudaram ou já respondida: mostra como está agora
+    };
   }
 
   // ── Portal do Fornecedor: quem do fornecedor entra (fase A) ──
@@ -1319,7 +1420,7 @@
             if (d.motivo === 'não atende') return '<td class="r neg-mini muted">não atende</td>';
             if (!v) return '<td class="r num"><span class="muted">—</span></td>';
             const extra = d.elegivel ? (d.emb_qt > 1 ? `<div class="neg-sub">${int(d.embalagens)} × ${int(d.emb_qt)} = ${int(d.qt_efetiva)} un${d.sobra_pct ? ' (+' + dec(d.sobra_pct, 0) + '%)' : ''}</div>` : '') : `<div class="neg-sub neg-ruim">${esc(d.motivo || '')}</div>`;
-            return `<td class="r num ${d.elegivel && f.id === l.melhor_forn ? 'neg-melhor' : ''} ${d.elegivel ? '' : 'neg-fora'}" title="${esc(d.elegivel ? 'R$ ' + money(d.custo) + ' por ' + int(d.qt_efetiva) + ' un' : d.motivo || '')}">${money(v)}${extra}</td>`; }).join('')}
+            return `<td class="r num ${d.elegivel && f.id === l.melhor_forn ? 'neg-melhor' : ''} ${d.elegivel ? '' : 'neg-fora'}" title="${esc(d.elegivel ? money(d.custo) + ' por ' + int(d.qt_efetiva) + ' un' : d.motivo || '')}">${money(v)}${extra}</td>`; }).join('')}
           <td class="r">${l.melhor_forn && c.papel !== 'leitura' ? `<button class="btn sm" data-neg-item="${l.item_id}">Negociar</button>` : ''}</td></tr>`).join('')}
         <tr class="neg-cot-tot"><td colspan="3"><b>Total</b> <span class="muted">(só os itens que concorrem, sem frete)</span></td>${colF.map(f => `<td class="r num"><b>${f.total ? R0(f.total) : '—'}</b><div class="neg-sub">${f.n_cotados} de ${m.itens.length}${f.pedido_minimo ? ' · mín. ' + R0(f.pedido_minimo) : ''}</div></td>`).join('')}<td></td></tr>
       </tbody></table></div></div>
@@ -1452,5 +1553,5 @@
     novaCotacao(c, { itens: (gr.itens || []).filter(it => (+it.qtd || 0) > 0).map(it => ({ codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx, qt_un: +it.qtd })) });
   };
 
-  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_conferencia: renderConferencia };
+  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_ofertas: renderOfertas, neg_conferencia: renderConferencia };
 })();

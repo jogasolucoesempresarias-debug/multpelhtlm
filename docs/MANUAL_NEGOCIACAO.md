@@ -1,6 +1,6 @@
 # Manual do módulo NEGOCIAÇÃO — JOGA Analytics
 
-**Para quem compra e para quem aprova.** Este manual explica as quatro telas do grupo
+**Para quem compra e para quem aprova.** Este manual explica as cinco telas do grupo
 **Negociação** (dentro de Gestão de Estoque), na ordem em que o trabalho acontece: registrar a
 conversa com o fornecedor, pedir e dar o aval, cotar com vários fornecedores, fechar, conferir no
 ERP e planejar o recebimento.
@@ -23,13 +23,14 @@ usuário é o código de comprador do ERP.
 
 ---
 
-## 2. As quatro telas
+## 2. As cinco telas
 
 | Tela | Para quê |
 |---|---|
 | **Painel do gestor** (o comprador vê "Meu mês") | quanto ainda dá para comprar no mês, o que precisa de decisão, entregas dos próximos 14 dias, resultado do time |
 | **Negociações** | a lista de tudo o que foi conversado, com a situação de cada uma |
-| **Cotações** | pedir preço a vários fornecedores por um link e comparar lado a lado |
+| **Cotações** | pedir preço a vários fornecedores, deixar o sistema achar a melhor combinação e gerar os pedidos |
+| **Oportunidades** | os lotes que os fornecedores ofereceram, com a análise pronta para decidir |
 | **Conferência com o ERP** | o que foi fechado aqui apareceu no ERP como combinado? Pedido e verba |
 
 ---
@@ -138,21 +139,89 @@ gerar pedido" existe para quando o pedido foi feito direto no ERP.
 
 ## 7. Cotações
 
-**Cotações → ＋ Nova cotação.**
+### 7.1 Abrir
+
+**Cotações → ＋ Nova cotação**, ou o botão **Cotar** ao lado do fornecedor no Abastecimento (já leva os
+produtos e as quantidades sugeridas).
 
 1. Escolha os **produtos** e as quantidades.
-2. Escolha os **fornecedores** e o prazo de resposta.
-3. **Criar.** Cada fornecedor recebe um **link próprio**: copie e mande por WhatsApp ou e-mail.
-4. O fornecedor abre o link no celular, **sem login**, vê só os produtos desta cotação e digita os
-   preços. Pode corrigir até o prazo.
-5. Os preços caem na tela, **lado a lado**, com o melhor preço de cada produto destacado, o total de
-   cada fornecedor e quanto daria comprando cada item pelo melhor preço.
-6. **Negociar com ele** (o fornecedor) ou **Negociar** (um item) abre o registro de negociação já
-   preenchido.
+2. Diga **até quando** recebe resposta (dia e hora), **onde entregar** e, se quiser, o prazo máximo de
+   entrega.
+3. Escolha os **fornecedores** e o **pedido mínimo** de cada um, em mercadorias, sem frete (0 se não
+   houver). O mínimo é obrigatório porque o sistema não manda pedido abaixo dele. Fica guardado para a
+   próxima vez, junto com o e-mail que recebe os pedidos.
+4. **Criar.** Cada fornecedor ganha um **link próprio** para você mandar por WhatsApp ou e-mail. Quem já
+   está no portal (§7.5) também vê a cotação lá; **Avisar pelo portal** manda um e-mail a esses contatos.
 
-Recebeu um preço por telefone ou WhatsApp? Use **Digitar preços** no fornecedor: fica marcado como
-digitado por você. **Cancelar link** desliga o link na hora; **Novo link** gera outro. O link para
-de funcionar sozinho no prazo da cotação.
+### 7.2 A resposta do fornecedor
+
+Ele responde no celular, **como vende**: caixa com 12 a R$ 54,00, quantas tem, ou "não atende". Informa
+frete, pagamento, prazo e validade. Pode corrigir até o encerramento; vale a última resposta.
+
+Recebeu um preço por telefone? Use **Digitar preços** no fornecedor: fica marcado como digitado por
+você. **Cancelar link** desliga o link na hora; **Novo link** gera outro.
+
+A tela mostra os preços **por unidade**, lado a lado. Preço riscado não concorre, e o motivo aparece
+junto: não tem a quantidade, entrega depois do prazo, a embalagem obriga a comprar mais de 10% além do
+pedido, ou a proposta venceu.
+
+### 7.3 A apuração
+
+Na hora marcada a cotação encerra, e o resultado aparece quando você abre. Para não esperar, use
+**Encerrar e apurar**. O sistema procura a combinação que atende **o maior número de produtos** e, entre
+essas, a de **menor custo com frete**, respeitando o pedido mínimo e sem dividir um produto entre dois
+fornecedores.
+
+- **Itens que mudaram de fornecedor**: o menor preço era de outro, que não atingia o mínimo ou cujo
+  frete não compensava.
+- **Pendências**: o que ninguém pode atender, com o motivo.
+- **Empate**: até 3 combinações com o mesmo custo; você escolhe.
+
+**Liberar os pedidos** segue a mesma regra do aval (§4): acima da alçada ou do orçamento, vai ao gestor.
+
+### 7.4 Os pedidos
+
+Liberou, sai **um pedido por fornecedor** (C12-1, C12-2…), e o PDF vai por e-mail para ele.
+
+1. Clique em **Planilha do ERP** e importe o arquivo no ERP. O sistema não escreve no ERP.
+2. Quando o pedido aparecer lá, a tela mostra o número provável. Confirme com **"É este"**: ele deixa de
+   contar como pendente no Orçamento.
+
+### 7.5 Fornecedores no portal
+
+No fim da tela Cotações você cadastra **quem entra** no portal (o endereço aparece ali): e-mail, nome e
+os fornecedores que a pessoa atende. Um representante pode atender vários.
+
+O vendedor digita o e-mail, recebe um link e toca em **Entrar**. Não há senha. Ele vê só as cotações, os
+pedidos e as ofertas **dos fornecedores dele**; nunca vê estoque, preço de venda ou proposta de
+concorrente. Desativar o contato tira o acesso na hora.
+
+---
+
+## 7-A. Oportunidades
+
+O fornecedor oferece um lote pelo portal e ele aparece aqui e no "Precisa de você" do comprador daquele
+fornecedor. Abra para ver:
+
+- **Cobertura**: quantos dias o estoque da loja dura hoje e quantos passa a durar com o lote. Pedido já
+  em aberto aparece à parte, porque ainda não chegou.
+- **Custo por unidade com o frete**, contra o custo da última entrada.
+- **Margem estimada** sobre a venda média dos últimos 90 dias, antes de tributos e despesas.
+- **Avisos**: estoque demais, custo acima do último, oferta vencendo, dado que falta.
+
+Produto barato não quer dizer boa compra: olhe primeiro quantos dias de estoque o lote representa.
+
+| Botão | O que acontece |
+|---|---|
+| **Aceitar e negociar** | vira uma negociação do tipo Oportunidade, já preenchida, com a mesma regra de aval. Daí em diante, siga o §6 |
+| **Recusar** | pede o motivo, que fica só aqui dentro. O fornecedor vê apenas "recusada" |
+
+- Oferta **vencida** não pode ser aceita. Se ela vencer depois de aceita, o sistema pede que você confirme
+  com o fornecedor antes de fechar.
+- Se o fornecedor **descreveu** o produto em vez de usar o código, ligue ao produto do cadastro para a
+  análise aparecer.
+- O **frete** entra no custo e na margem da análise, mas a alçada e o orçamento olham só a mercadoria com
+  impostos. O valor do frete fica na observação da negociação.
 
 ---
 
@@ -221,14 +290,16 @@ De cima para baixo:
    barra fica vermelha no que passa do orçamento).
 2. **Precisa de você**, do maior valor para o menor: aval pendente, comprador que vai estourar o
    orçamento, fornecedor que não respondeu, liberada e não fechada há dias, mesmo produto em duas
-   negociações, pedido diferente do negociado, fechada sem pedido, verba vencida, dia de
-   recebimento lotado. Clique para abrir.
+   negociações, cotação esperando o aval, lote oferecido por fornecedor, pedido diferente do
+   negociado, fechada sem pedido, verba vencida, dia de recebimento lotado. Clique para abrir.
 3. **Por comprador**: orçamento e situação de cada um.
 4. **Entregas previstas** (§8).
 5. **O que o time negociou** no período: registradas, fechadas, economia contra a última compra,
    verba conquistada, por que não fecharam e o resultado de cada comprador.
 6. **Compradores: orçamento do mês e alçada**: o gestor ajusta aqui. Há uma alçada padrão para
    quem não tem a sua e a opção "sem limite". Toda mudança fica registrada.
+7. **Endereço de entrega de cada loja**: sai no pedido que o fornecedor recebe. Em branco, vale o
+   endereço da empresa.
 
 **Orçamento do mês**, conforme a empresa:
 
@@ -253,6 +324,16 @@ confirme com "É este".
 
 **O fornecedor diz que o link não abre.** O prazo da cotação passou ou o link foi revogado. Gere um
 link novo na cotação.
+
+**O vendedor não recebeu o e-mail para entrar no portal.** Confira se o e-mail dele está em
+"Fornecedores no portal" e **ativo**, e peça para olhar o spam. O link vale 15 minutos e serve uma vez;
+ele pode pedir outro (até 3 a cada 15 minutos).
+
+**Por que o item não ficou com o menor preço?** Porque aquele fornecedor não atingia o pedido mínimo, ou o
+frete dele não compensava. A apuração mostra isso item a item, com os dois preços.
+
+**O pedido diz "e-mail não saiu".** O pedido existe do mesmo jeito. Veja o motivo ao lado, corrija o
+e-mail do fornecedor e clique em "Enviar e-mail", ou baixe o PDF e mande você mesmo.
 
 **O dia aparece cheio, mas sei que cabe.** A capacidade é a que o gestor configurou. O aviso não
 impede salvar: é para decidir sabendo.

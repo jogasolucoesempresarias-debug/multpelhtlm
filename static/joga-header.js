@@ -62,7 +62,7 @@
     desempenho: '📈', comprasvendas: '⚖️', fornecedores: '🏭', leadtime: '⏱️', verbas: '💵',
     abcxyz: '🔠', produtos: '🏷️', qualidade: '🧪',
     // módulo Negociação (só aparece onde ele está ligado)
-    neg_painel: '📊', neg_lista: '🤝', neg_cotacoes: '📋', neg_conferencia: '🔎',
+    neg_painel: '📊', neg_lista: '🤝', neg_cotacoes: '📋', neg_ofertas: '🏷️', neg_conferencia: '🔎',
   };
   const CHAVE_RECOLHIDA = 'joga:nav:recolhida';
 

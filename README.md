@@ -977,6 +977,23 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     com o endereço do portal e o e-mail preenchido — **sem código de acesso**. O link avulso continua.
   - E-mail pelo envio compartilhado `envio_email.py` (Resend; sem chave não envia; teste nunca envia).
   - Gate: `tests/test_portal_fornecedor.py`.
+- **Oportunidades (fase E):** o fornecedor oferece um **lote** pelo portal ("＋ Oferecer lote") e o
+  comprador recebe a análise pronta na aba **Oportunidades** e no "Precisa de você".
+  - A oferta fica em `neg_oportunidade`, **fora** de `neg_negociacao`, até o aceite: negociação aberta
+    consome o "em negociação" do orçamento, e fornecedor nenhum pode mexer no orçamento só por oferecer.
+  - **Vendedor**: fornecedor dele, loja, produto (os que ele já cotou aqui, o código exato ou um texto —
+    não há busca por nome no cadastro do mercado), embalagem, quantidade, preço, frete, prazo, validade.
+    Acompanha só a situação; motivo da recusa e análise são internos. Até 30 ofertas abertas por contato.
+  - **Análise** (`negociacao/oportunidade.py`, conta pura): cobertura atual → com o lote (para cima, régua
+    do Compras, na unidade da FILIAL da oferta), pedido em aberto como cenário separado, custo com frete
+    contra a última entrada (sem ela, o custo do cadastro), margem bruta estimada e os sinais com o
+    motivo. Limite de cobertura = `cobertura_total` do ⚙ Parâmetros. Sem giro = "não calculável".
+  - **Aceitar** refaz a conta (alerta que a tela não mostrou → 409, olhe de novo), não aceita oferta
+    vencida e cria UMA negociação do tipo Oportunidade, com a regra de aval. ⚠️ O custo do item é o da
+    **mercadoria** (é o que vai na planilha do ERP); o frete vai na observação e **não** entra no valor
+    que a alçada e o orçamento medem. Fechar com a oferta já vencida pede a confirmação do fornecedor.
+  - Gates: `tests/test_negociacao_oportunidade.py` (o exemplo da especificação) e
+    `tests/test_negociacao_oportunidade_api.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

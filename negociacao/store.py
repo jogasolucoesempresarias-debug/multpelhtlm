@@ -229,6 +229,39 @@ CREATE TABLE IF NOT EXISTS neg_fornecedor (
     atualizado_em  TIMESTAMPTZ DEFAULT now(),
     atualizado_por INTEGER
 );
+
+-- Oportunidades (fase E): o lote que o fornecedor oferece pelo portal. Fica FORA de `neg_negociacao`
+-- até o comprador aceitar: negociação aberta consome o "em negociação" do orçamento dele, e fornecedor
+-- nenhum pode mexer no orçamento do comprador só por oferecer.
+CREATE TABLE IF NOT EXISTS neg_oportunidade (
+    id             SERIAL PRIMARY KEY,
+    contato_id     INTEGER,
+    contato        TEXT,
+    codfornec      INTEGER NOT NULL,
+    fornecedor     TEXT,
+    codcomprador   INTEGER,
+    codfilial      TEXT NOT NULL,
+    codprod        INTEGER,
+    descricao      TEXT NOT NULL,
+    emb_qt         INTEGER NOT NULL,
+    qt_emb         INTEGER NOT NULL,
+    preco_emb      NUMERIC NOT NULL,
+    frete          NUMERIC,
+    sem_frete      BOOLEAN DEFAULT false,
+    prazo_dias     INTEGER,
+    condicao_pgto  TEXT,
+    validade       DATE NOT NULL,
+    obs            TEXT,
+    status         TEXT NOT NULL DEFAULT 'nova',
+    motivo_recusa  TEXT,
+    analise        JSONB,
+    negociacao_id  INTEGER,
+    criado_em      TIMESTAMPTZ DEFAULT now(),
+    decidido_em    TIMESTAMPTZ,
+    decidido_por   INTEGER,
+    decidido_nome  TEXT
+);
+CREATE INDEX IF NOT EXISTS neg_oportunidade_forn ON neg_oportunidade (codfornec, status);
 """
 
 
@@ -779,6 +812,104 @@ def portal_pedidos(codfornecs, dias=90):
                         WHERE p.origem = 'COTACAO' AND p.codfornec = ANY(%s) AND p.data_pedido > now() - %s * interval '1 day'
                         ORDER BY p.data_pedido DESC, p.id DESC""", (cods, dias))
         return [_iso(dict(r)) for r in cur.fetchall()]
+
+
+# ───────────── Oportunidades (fase E) ─────────────
+_CAMPOS_OF = ("contato_id", "contato", "codfornec", "fornecedor", "codcomprador", "codfilial", "codprod", "descricao",
+              "emb_qt", "qt_emb", "preco_emb", "frete", "sem_frete", "prazo_dias", "condicao_pgto", "validade", "obs")
+
+
+def oferta_criar(d, max_abertas=None):
+    """Grava a oferta. → id, ou None se o contato já tem `max_abertas` esperando resposta."""
+    with _conn() as c, c.cursor() as cur:
+        if max_abertas is not None:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"neg:oferta:{d.get('contato_id')}",))
+            cur.execute("""SELECT count(*) FROM neg_oportunidade WHERE contato_id = %s AND status = 'nova'
+                             AND validade >= (now() AT TIME ZONE 'America/Sao_Paulo')::date""", (d.get("contato_id"),))
+            if cur.fetchone()[0] >= max_abertas:
+                return None
+        cur.execute(f"INSERT INTO neg_oportunidade ({', '.join(_CAMPOS_OF)}) VALUES ({', '.join(['%s'] * len(_CAMPOS_OF))}) RETURNING id",
+                    [d.get(k) for k in _CAMPOS_OF])
+        return cur.fetchone()[0]
+
+
+def oferta_obter(oid):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_oportunidade WHERE id = %s", (oid,))
+        r = cur.fetchone()
+    return _iso(dict(r)) if r else None
+
+
+def ofertas_listar(codcomprador=None, codfornecs=None, so_novas=False, dias=60):
+    """Ofertas (as que esperam primeiro, pela validade). `codcomprador`: as dos fornecedores dele;
+    `codfornecs`: as dos fornecedores do contato do portal (lista vazia = nenhuma, nunca todas)."""
+    filtros, args = [], []
+    if codfornecs is not None:
+        filtros.append("o.codfornec = ANY(%s)")
+        args.append([int(x) for x in codfornecs])
+    if codcomprador:
+        filtros.append("o.codcomprador = %s")
+        args.append(codcomprador)
+    if so_novas:
+        filtros.append("o.status = 'nova' AND o.validade >= (now() AT TIME ZONE 'America/Sao_Paulo')::date")
+    else:
+        filtros.append("(o.status = 'nova' OR o.criado_em > now() - %s * interval '1 day')")
+        args.append(dias)
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT o.*, n.status AS neg_status FROM neg_oportunidade o
+                          LEFT JOIN neg_negociacao n ON n.id = o.negociacao_id
+                         WHERE {' AND '.join(filtros)}
+                         ORDER BY o.status = 'nova' DESC, CASE WHEN o.status = 'nova' THEN o.validade END, o.id DESC""", args)
+        return [_iso(dict(r)) for r in cur.fetchall()]
+
+
+def oferta_decidir(oid, status, quem=None, motivo=None, analise=None):
+    """Tira a oferta de 'nova' UMA vez (dois cliques, ou comprador e vendedor ao mesmo tempo: só o
+    primeiro vale). → True se foi esta chamada que decidiu."""
+    quem = quem or {}
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE neg_oportunidade SET status = %s, motivo_recusa = %s, analise = %s, decidido_em = now(),
+                         decidido_por = %s, decidido_nome = %s WHERE id = %s AND status = 'nova'""",
+                    (status, motivo, Json(analise) if analise else None, quem.get("id"), quem.get("nome"), oid))
+        return cur.rowcount == 1
+
+
+def oferta_reabrir(oid):
+    """Desfaz o aceite que não chegou a virar negociação (falha no meio)."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE neg_oportunidade SET status = 'nova', analise = NULL, decidido_em = NULL, decidido_por = NULL,
+                         decidido_nome = NULL WHERE id = %s AND status = 'aceita' AND negociacao_id IS NULL""", (oid,))
+
+
+def oferta_ligar_negociacao(oid, neg_id):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_oportunidade SET negociacao_id = %s WHERE id = %s", (neg_id, oid))
+
+
+def oferta_ligar_produto(oid, codprod, descricao):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_oportunidade SET codprod = %s, descricao = %s WHERE id = %s AND status = 'nova'",
+                    (codprod, descricao, oid))
+        return cur.rowcount == 1
+
+
+def oferta_da_negociacao(neg_id):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_oportunidade WHERE negociacao_id = %s", (neg_id,))
+        r = cur.fetchone()
+    return _iso(dict(r)) if r else None
+
+
+def portal_produtos(codfornecs, limite=200):
+    """Produtos que os fornecedores do contato JÁ cotaram aqui (o vendedor escolhe sem saber o código)."""
+    cods = [int(x) for x in codfornecs or []]
+    if not cods:
+        return []
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT DISTINCT i.codprod, i.descricao FROM neg_cotacao_item i
+                         JOIN neg_cotacao_forn f ON f.cotacao_id = i.cotacao_id
+                        WHERE f.codfornec = ANY(%s) AND i.descricao IS NOT NULL ORDER BY i.descricao LIMIT %s""", (cods, limite))
+        return [dict(r) for r in cur.fetchall()]
 
 
 # ───────────── conferência com o ERP (fase 4) ─────────────
