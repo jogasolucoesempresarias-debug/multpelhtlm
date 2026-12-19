@@ -566,6 +566,14 @@ def api_painel():
         ag = _agenda(hoje, erp=erp)
         if ag:
             precisa += core.dias_lotados(ag["agenda"], ER.NOMES_FILIAL, hoje)
+    if q["papel"] == "gestor":                                    # cotação cuja liberação espera o aval
+        for a in store.apuracoes_aguardando():
+            alts = (a.get("resultado") or {}).get("alternativas") or [{}]
+            alt = alts[min(a.get("escolhida") or 0, len(alts) - 1)]
+            precisa.append({"tipo": "cotacao_aval", "id": None, "cotacao_id": a["cotacao_id"], "valor": alt.get("total") or 0,
+                            "titulo": f"Cotação \"{a['titulo']}\" espera o seu aval",
+                            "texto": f"{a.get('comprador') or '—'} · " + "; ".join(m.get("texto", "") for m in (a.get("motivos_aval") or []))})
+        precisa.sort(key=lambda x: -(x.get("valor") or 0))
     ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
     negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
                         desde=min(ini, hoje - timedelta(days=60)))
@@ -819,7 +827,15 @@ def api_cotacao(cid):
     if erro:
         return erro
     agora = core.agora_brt()
-    return jsonify({"ok": True, "cotacao": {**{k: v for k, v in cot.items() if k not in ("itens", "fornecedores", "precos")},
+    aceita = core.cotacao_aceita_resposta(cot, {"id": 0}, agora)
+    apu = store.apuracao_obter(cid)
+    if not apu and not aceita and cot["status"] in ("aberta", "encerrada"):
+        # encerrou (pela hora ou à mão): ao abrir, a apuração já sai — o comprador não precisa pedir
+        store.apuracao_salvar(cid, _apurar(cot), q["id"])
+        apu = store.apuracao_obter(cid)
+        cot = store.cotacao_obter(cid)
+    return jsonify({"ok": True, "apuracao": _apuracao_para_tela(apu, cot, q),
+                    "cotacao": {**{k: v for k, v in cot.items() if k not in ("itens", "fornecedores", "precos")},
                                             "filial_nome": _nome_filial(cot["codfilial"]) if cot.get("codfilial") else None},
                     "fornecedores": cot["fornecedores"], "teto_sobra_pct": _teto_sobra(),
                     "comparativo": core.comparativo(cot["itens"], cot["fornecedores"], cot["precos"], _teto_sobra(),
@@ -890,6 +906,101 @@ def api_cotacao_precos_manual(cid, fid):
         return _erro(str(e))
     store.cotacao_salvar_proposta(fid, itens, cab, origem="comprador")
     return jsonify({"ok": True})
+
+
+# ───────────────────────── apuração (fase C) ─────────────────────────
+def _apurar(cot):
+    from . import apuracao
+    enc = core._dia(cot.get("encerra_em")) or core._dia(cot.get("prazo")) or core.agora_brt().date()
+    return apuracao.apurar(cot["itens"], cot["fornecedores"], cot["precos"], _teto_sobra(), cot.get("prazo_max_dias"),
+                           max(enc, core.agora_brt().date()))
+
+
+def _alternativa(apu):
+    alts = (apu.get("resultado") or {}).get("alternativas") or [{}]
+    return alts[min(apu.get("escolhida") or 0, len(alts) - 1)]
+
+
+def _apuracao_para_tela(apu, cot, q):
+    if not apu:
+        return None
+    alt = _alternativa(apu)
+    dono = q["papel"] == "gestor" or q["codcomprador"] == cot.get("codcomprador")
+    motivos = []
+    if apu["status"] == "apurada" and alt.get("total"):
+        motivos = _avaliar(cot.get("codcomprador"), float(alt["total"]))[0] if cot.get("codcomprador") else []
+    return {**apu, "pode_mexer": dono and apu["status"] != "liberada",
+            "pode_liberar": (apu["status"] == "apurada" and dono) or (apu["status"] == "aguardando_gestor" and q["papel"] == "gestor"),
+            "vai_ao_gestor": bool(motivos) and q["papel"] != "gestor", "motivos": motivos}
+
+
+@bp.route("/api/cotacoes/<int:cid>/apurar", methods=["POST"])
+def api_cotacao_apurar(cid):
+    """Apura (ou refaz, antes de liberar). Com a cotação ainda aberta, só com `encerrar: true`:
+    encerrar antes da hora corta quem ainda ia responder, e isso tem de ser uma decisão explícita."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    apu = store.apuracao_obter(cid)
+    if apu and apu["status"] == "liberada":
+        return _erro("Os pedidos desta cotação já foram liberados.", 409)
+    if core.cotacao_aceita_resposta(cot, {"id": 0}, core.agora_brt()):
+        if not (request.get_json(silent=True) or {}).get("encerrar"):
+            return _erro("A cotação ainda está aberta. Encerre antes de apurar.", 409)
+        store.cotacao_encerrar(cid)
+        cot = store.cotacao_obter(cid)
+    res = _apurar(cot)
+    store.apuracao_salvar(cid, res, q["id"])
+    store.log(q["id"], "negociacao:cotacao_apurada", {"cotacao": cid, "metodo": res["metodo"],
+                                                      "atendidos": res["alternativas"][0]["atendidos"]})
+    return jsonify({"ok": True, "apuracao": _apuracao_para_tela(store.apuracao_obter(cid), cot, q)})
+
+
+@bp.route("/api/cotacoes/<int:cid>/escolher", methods=["POST"])
+def api_cotacao_escolher(cid):
+    """Empate: o comprador escolhe entre as combinações com a mesma cobertura e o mesmo custo."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    apu = store.apuracao_obter(cid)
+    n = len((apu or {}).get("resultado", {}).get("alternativas") or [])
+    idx = int(core._f((request.get_json(silent=True) or {}).get("alternativa")))
+    if not apu or not (0 <= idx < n):
+        return _erro("Opção inválida.")
+    if not store.apuracao_escolher(cid, idx):
+        return _erro("Os pedidos desta cotação já foram liberados.", 409)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/cotacoes/<int:cid>/liberar", methods=["POST"])
+def api_cotacao_liberar(cid):
+    """Libera os pedidos da apuração. Passa pela MESMA regra de aval da Negociação: acima da alçada ou
+    do orçamento do comprador, vai ao gestor (que libera pelo painel). Sem isto, a cotação viraria um
+    atalho para passar por cima do aval."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q)
+    if erro:
+        return erro
+    apu = store.apuracao_obter(cid)
+    if not apu:
+        return _erro("Apure a cotação antes de liberar.", 409)
+    if apu["status"] == "liberada":
+        return _erro("Os pedidos desta cotação já foram liberados.", 409)
+    alt = _alternativa(apu)
+    if not alt.get("fornecedores"):
+        return _erro("Nenhum item atendido: não há pedido para liberar.", 409)
+    dono = q["codcomprador"] == cot.get("codcomprador")
+    if q["papel"] != "gestor" and not dono:
+        return _erro("Você não pode liberar esta cotação.", 403)
+    if q["papel"] != "gestor":
+        motivos = _avaliar(cot.get("codcomprador"), float(alt["total"]))[0] if cot.get("codcomprador") else []
+        if motivos:
+            store.apuracao_status(cid, "aguardando_gestor", motivos, q["id"], q["nome"])
+            return jsonify({"ok": True, "status": "aguardando_gestor", "motivos": motivos})
+    store.apuracao_status(cid, "liberada", None, q["id"], q["nome"])
+    return jsonify({"ok": True, "status": "liberada"})
 
 
 @bp.route("/api/cotacoes/<int:cid>/encerrar", methods=["POST"])

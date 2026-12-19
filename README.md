@@ -929,6 +929,18 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     disponível menor, prazo acima do máximo e proposta vencida tiram a oferta do item, com o motivo.
     Custo comparado = o que se paga (quantidade efetiva × preço).
   - Gate: `tests/test_negociacao_cotacao2.py` (+ fase 3 ajustada: mínimo obrigatório, encerramento com hora).
+- **Apuração (fase C):** `negociacao/apuracao.py` — a melhor combinação, por **programação inteira**
+  (PuLP, que traz o solver CBC; dependência no `requirements.txt`): 1º o maior número de itens atendidos,
+  2º o menor custo total com frete; pedido mínimo só com mercadorias, frete uma vez por fornecedor,
+  item nunca dividido. Empate → até 3 combinações para o comprador escolher. Pendência sempre com o
+  motivo; item que mudou de dono pela regra do mínimo/frete aparece marcado. Sem o solver no servidor,
+  o passo a passo da especificação entra como reserva e o resultado sai "aproximado".
+  - Encerrou pela hora → a apuração sai sozinha quando o comprador abre a cotação; antes da hora, só
+    com "Encerrar e apurar" (decisão explícita). Resultado em `neg_cotacao_apuracao`.
+  - **Liberar** passa pela regra de aval da Negociação (`_avaliar`): acima da alçada ou do orçamento do
+    comprador vai ao gestor ("Precisa de você"); liberada, ninguém refaz nem troca a opção.
+  - Gates: `tests/test_negociacao_apuracao.py` (os testes de aceite da especificação, ao pé da letra) e
+    `tests/test_negociacao_apuracao_api.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

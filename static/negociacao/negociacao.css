@@ -250,3 +250,13 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 .cot-email { min-width: 190px; }
 .cot-min { text-align: right; max-width: 120px; }
 input.neg-falta { border-color: var(--red) !important; box-shadow: 0 0 0 1px var(--red) inset; }
+
+/* mapa de vencedores (apuração) */
+.neg-mapa { border: 1px solid rgba(var(--accent-rgb), .45); }
+.neg-mapa h3 { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.neg-mapa-g { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-top: 12px; }
+.neg-mapa-f { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.neg-mapa-fc { display: flex; justify-content: space-between; gap: 10px; font-size: .95rem; }
+.neg-mapa-it { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: .78rem; }
+.neg-mapa-it td { padding: 4px 0; border-top: 1px solid var(--border); }
+.neg-mapa-it td.r { text-align: right; padding-left: 10px; white-space: nowrap; }

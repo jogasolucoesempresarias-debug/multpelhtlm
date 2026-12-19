@@ -195,6 +195,21 @@ CREATE TABLE IF NOT EXISTS neg_cotacao_envio (
     origem       TEXT,
     conteudo     JSONB
 );
+-- apuração (fase C): o resultado guardado, a alternativa escolhida (empate) e a liberação, que passa
+-- pela MESMA regra de aval da Negociação (alçada e orçamento do comprador)
+CREATE TABLE IF NOT EXISTS neg_cotacao_apuracao (
+    cotacao_id     INTEGER PRIMARY KEY REFERENCES neg_cotacao(id),
+    apurado_em     TIMESTAMPTZ DEFAULT now(),
+    apurado_por    INTEGER,
+    metodo         TEXT,
+    resultado      JSONB,
+    escolhida      INTEGER NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'apurada',
+    motivos_aval   JSONB,
+    liberado_em    TIMESTAMPTZ,
+    liberado_por   INTEGER,
+    liberado_nome  TEXT
+);
 -- ficha comercial do fornecedor (termo comercial: mora na Negociação). O mínimo e o e-mail são
 -- COPIADOS para a cotação na publicação: mudar a ficha depois não mexe em cotação em andamento.
 CREATE TABLE IF NOT EXISTS neg_fornecedor (
@@ -444,7 +459,9 @@ def cotacoes_listar(codcomprador=None):
             SELECT c.*, (SELECT count(*) FROM neg_cotacao_item i WHERE i.cotacao_id = c.id) AS n_itens,
                    (SELECT count(*) FROM neg_cotacao_forn f WHERE f.cotacao_id = c.id) AS n_forn,
                    (SELECT count(*) FROM neg_cotacao_forn f WHERE f.cotacao_id = c.id AND f.respondido_em IS NOT NULL) AS n_resp
-              FROM neg_cotacao c {filtro} ORDER BY c.criado_em DESC LIMIT 200""", args)
+                   , a.status AS apuracao_status
+              FROM neg_cotacao c LEFT JOIN neg_cotacao_apuracao a ON a.cotacao_id = c.id
+              {filtro} ORDER BY c.criado_em DESC LIMIT 200""", args)
         return [_iso(dict(r)) for r in cur.fetchall()]
 
 
@@ -545,6 +562,57 @@ def cotacao_salvar_proposta(forn_id, itens, cab, origem="fornecedor"):
         cur.execute("INSERT INTO neg_cotacao_envio (cot_forn_id, versao, origem, conteudo) VALUES (%s,%s,%s,%s)",
                     (forn_id, versao, origem, Json(conteudo)))
         return versao
+
+
+def apuracao_salvar(cid, res, uid):
+    """Grava (ou refaz) a apuração. Refazer só antes da liberação — quem chama confere."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO neg_cotacao_apuracao (cotacao_id, apurado_em, apurado_por, metodo, resultado, escolhida,
+                         status, motivos_aval, liberado_em, liberado_por, liberado_nome)
+                       VALUES (%s, now(), %s, %s, %s, 0, 'apurada', NULL, NULL, NULL, NULL)
+                       ON CONFLICT (cotacao_id) DO UPDATE SET apurado_em = now(), apurado_por = EXCLUDED.apurado_por,
+                         metodo = EXCLUDED.metodo, resultado = EXCLUDED.resultado, escolhida = 0, status = 'apurada',
+                         motivos_aval = NULL, liberado_em = NULL, liberado_por = NULL, liberado_nome = NULL""",
+                    (cid, uid, res["metodo"], Json(res)))
+        cur.execute("UPDATE neg_cotacao SET status = 'encerrada', encerrada_em = COALESCE(encerrada_em, now()) "
+                    "WHERE id = %s AND status = 'aberta'", (cid,))
+
+
+def apuracao_obter(cid):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_cotacao_apuracao WHERE cotacao_id = %s", (cid,))
+        r = cur.fetchone()
+    return _iso(dict(r)) if r else None
+
+
+def apuracao_escolher(cid, idx):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE neg_cotacao_apuracao SET escolhida = %s WHERE cotacao_id = %s AND status <> 'liberada'", (idx, cid))
+        return cur.rowcount
+
+
+def apuracao_status(cid, status, motivos, uid, nome):
+    with _conn() as c, c.cursor() as cur:
+        lib = status == "liberada"
+        cur.execute("""UPDATE neg_cotacao_apuracao SET status = %s, motivos_aval = %s,
+                         liberado_em = CASE WHEN %s THEN now() ELSE NULL END,
+                         liberado_por = CASE WHEN %s THEN %s ELSE NULL END,
+                         liberado_nome = CASE WHEN %s THEN %s ELSE NULL END
+                       WHERE cotacao_id = %s AND status <> 'liberada'""",
+                    (status, Json(motivos) if motivos else None, lib, lib, uid, lib, nome, cid))
+        cur.execute("INSERT INTO multpel_log (usuario_id, rota, parametros) VALUES (%s, %s, %s)",
+                    (uid, "negociacao:cotacao_" + status, json.dumps({"cotacao": cid, "motivos": motivos}, default=str)))
+        return cur.rowcount
+
+
+def apuracoes_aguardando():
+    """Cotações cuja liberação espera o gestor (para o "Precisa de você" do painel)."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT a.cotacao_id, a.resultado, a.escolhida, a.motivos_aval, a.apurado_em, c.titulo, c.comprador,
+                              c.codcomprador
+                         FROM neg_cotacao_apuracao a JOIN neg_cotacao c ON c.id = a.cotacao_id
+                        WHERE a.status = 'aguardando_gestor' ORDER BY a.apurado_em""")
+        return [_iso(dict(r)) for r in cur.fetchall()]
 
 
 def fornecedor_fichas(cods):

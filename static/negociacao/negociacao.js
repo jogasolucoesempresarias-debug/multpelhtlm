@@ -882,7 +882,8 @@
     el.querySelectorAll('.neg-pr').forEach(x => {
       const it = p.precisa[+x.dataset.i];
       const ir = () => {
-        if (it.tipo === 'dia_lotado') { NEG.diaSel = { filial: it.filial, data: it.data }; pintarEntregas(c, gestor); const pe = $('#neg-entregas'); if (pe) pe.scrollIntoView({ behavior: 'smooth' }); }
+        if (it.tipo === 'cotacao_aval') { abrirCotacao(it.cotacao_id); }
+        else if (it.tipo === 'dia_lotado') { NEG.diaSel = { filial: it.filial, data: it.data }; pintarEntregas(c, gestor); const pe = $('#neg-entregas'); if (pe) pe.scrollIntoView({ behavior: 'smooth' }); }
         else if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
         else abrirDetalhe(it.id);
       };
@@ -1024,7 +1025,7 @@
           ${L.map(x => `<tr class="neg-linha" data-cot="${x.id}" tabindex="0"><td><b>${esc(x.titulo)}</b><div class="neg-sub">criada em ${dataBR(x.criado_em)}</div></td>
             <td>${esc(x.comprador || '—')}</td><td class="${x.vencida ? 'neg-ruim' : ''}">${dataBR(x.prazo)}</td>
             <td class="r num">${int(x.n_itens)}</td><td class="r num">${int(x.n_resp)} de ${int(x.n_forn)}</td>
-            <td>${x.status === 'encerrada' ? '<span class="neg-st s-perdida">Encerrada</span>' : x.vencida ? '<span class="neg-st s-fornecedor">Prazo vencido</span>' : '<span class="neg-st s-conversa">Aberta</span>'}</td></tr>`).join('')}
+            <td>${situCot(x)}</td></tr>`).join('')}
           </tbody></table></div>` : `<div class="empty">Nenhuma cotação ainda.${c.papel !== 'leitura' ? ' Comece por <b>＋ Nova cotação</b>.' : ''}</div>`}`;
       const nv = $('#cot-nova'); if (nv) nv.onclick = () => novaCotacao(c);
       el.querySelectorAll('[data-cot]').forEach(tr => { tr.onclick = () => abrirCotacao(+tr.dataset.cot); tr.onkeydown = e => { if (e.key === 'Enter') abrirCotacao(+tr.dataset.cot); }; });
@@ -1169,6 +1170,49 @@
     $('#m-ok').onclick = () => { closeModal(); if (depois) depois(); };
   }
 
+  // situação da cotação na lista: aberta → encerrada/apurada → esperando o gestor → pedidos liberados
+  const situCot = x => x.apuracao_status === 'liberada' ? '<span class="neg-st s-fechada">Pedidos liberados</span>'
+    : x.apuracao_status === 'aguardando_gestor' ? '<span class="neg-st s-gestor">Esperando o gestor</span>'
+    : x.apuracao_status === 'apurada' ? '<span class="neg-st s-liberada">Apurada</span>'
+    : x.status === 'encerrada' || x.vencida ? '<span class="neg-st s-fornecedor">Encerrada, a apurar</span>' : '<span class="neg-st s-conversa">Aberta</span>';
+
+  /* Mapa de vencedores (fase C): o resultado da apuração, com o motivo de cada decisão do sistema. */
+  function mapaHTML(j) {
+    const A = j.apuracao, alts = A.resultado.alternativas || [], idx = Math.min(A.escolhida || 0, alts.length - 1), alt = alts[idx] || {};
+    const ST = { apurada: ['Apurada', 's-liberada'], aguardando_gestor: ['Esperando o gestor', 's-gestor'], liberada: ['Pedidos liberados', 's-fechada'] };
+    const [rot, cls] = ST[A.status] || [A.status, ''];
+    const n = A.resultado.itens_total;
+    const forns = (alt.fornecedores || []).map(f => `<div class="neg-mapa-f">
+        <div class="neg-mapa-fc"><b>${esc(f.fornecedor)}</b><span class="num"><b>${R0(f.total)}</b></span></div>
+        <div class="neg-sub">${f.itens.length} ${f.itens.length === 1 ? 'item' : 'itens'} · mercadorias ${R0(f.mercadorias)} · ${f.frete ? 'frete ' + R0(f.frete) : (f.frete_informado ? 'sem frete' : '<span class="neg-ruim">frete não informado</span>')}
+          · mínimo ${f.pedido_minimo ? R0(f.pedido_minimo) + ' (passou ' + R0(f.acima_do_minimo) + ')' : 'nenhum'}${f.prazo_dias != null ? ' · entrega em ' + f.prazo_dias + ' dias' : ''}${f.condicao_pgto ? ' · ' + esc(f.condicao_pgto) : ''}</div>
+        <table class="neg-mapa-it">${f.itens.map(i => `<tr><td>${esc(i.descricao || i.codprod)}</td>
+          <td class="r num">${i.emb_qt > 1 ? int(i.embalagens) + ' × ' + int(i.emb_qt) + ' = ' : ''}${int(i.qt_efetiva)} un</td><td class="r num">${R0(i.custo)}</td></tr>`).join('')}</table></div>`).join('');
+    const lib = A.status === 'liberada' ? `<div class="neg-alerta a-ok">Liberados por ${esc(A.liberado_nome || '—')} em ${dataBR(A.liberado_em)} às ${horaCurta(A.liberado_em)}.</div>` : '';
+    const esperando = A.status === 'aguardando_gestor' ? `<div class="neg-alerta a-gestor"><b>Esperando o gestor:</b> ${esc((A.motivos_aval || []).map(m => m.texto).join('; '))}.</div>` : '';
+    const vai = A.status === 'apurada' && A.vai_ao_gestor ? `<div class="neg-alerta a-gestor"><b>Vai para o gestor ao liberar:</b> ${esc(A.motivos.map(m => m.texto).join('; '))}.</div>` : '';
+    const botao = A.pode_liberar ? (A.status === 'aguardando_gestor' ? 'Liberar os pedidos (aval do gestor)' : A.vai_ao_gestor ? 'Enviar ao gestor' : 'Liberar os pedidos') : '';
+    return `<div class="panel neg-mapa"><h3>Resultado da apuração <span class="neg-st ${cls}">${esc(rot)}</span>
+        ${A.metodo === 'aproximado' ? '<span class="neg-st s-gestor" title="O otimizador não estava disponível no servidor: usado o passo a passo da especificação">apuração aproximada</span>' : ''}
+        <span class="muted neg-mini">apurada em ${dataBR(A.apurado_em)} às ${horaCurta(A.apurado_em)}</span></h3>
+      <div class="kpi-grid">
+        ${kpiSimples('Itens atendidos', `${int(alt.atendidos || 0)} de ${int(n)}`, (alt.atendidos || 0) < n ? 'var(--orange)' : null, (alt.pendencias || []).length ? (alt.pendencias.length + ' pendente' + (alt.pendencias.length > 1 ? 's' : '')) : 'nenhuma pendência')}
+        ${kpiSimples('Mercadorias', R0(alt.mercadorias || 0))}
+        ${kpiSimples('Frete', R0(alt.frete || 0), null, (alt.fornecedores || []).length + ' pedido' + ((alt.fornecedores || []).length === 1 ? '' : 's'))}
+        ${kpiSimples('Total com frete', R0(alt.total || 0))}
+      </div>
+      ${alts.length > 1 ? `<div class="neg-alerta"><b>Empate:</b> ${alts.length} combinações atendem os mesmos ${int(alt.atendidos)} itens pelo mesmo custo. Escolha uma:
+        <span class="chips neg-chips">${alts.map((a, i) => `<span class="chip ${i === idx ? 'on' : ''}" data-alt="${i}">Opção ${i + 1}: ${(a.fornecedores || []).map(f => esc(f.fornecedor)).join(' + ')}</span>`).join('')}</span></div>` : ''}
+      <div class="neg-mapa-g">${forns || '<div class="muted neg-mini">Nenhum fornecedor recebe pedido nesta apuração.</div>'}</div>
+      ${(alt.redistribuidos || []).length ? `<div class="d-sec">Itens que mudaram de fornecedor pela regra do mínimo ou do frete</div><ul class="neg-dif">${alt.redistribuidos.map(r => `<li><b>${esc(r.descricao || '')}</b>: ${esc(r.texto)}</li>`).join('')}</ul>` : ''}
+      ${(alt.pendencias || []).length ? `<div class="d-sec">Pendências (não viram pedido)</div><ul class="neg-dif">${alt.pendencias.map(p => `<li><b>${esc(p.descricao || p.codprod)}</b>: ${esc(p.motivo)}</li>`).join('')}</ul>` : ''}
+      ${lib}${esperando}${vai}
+      <div class="neg-link-b" style="margin-top:12px;justify-content:flex-end">
+        ${A.pode_mexer ? '<button class="btn sm" id="apu-refazer" title="Recalcula com as propostas e preços atuais">Apurar de novo</button>' : ''}
+        ${botao ? `<button class="btn primary" id="apu-liberar">${botao}</button>` : ''}</div>
+    </div>`;
+  }
+
   async function abrirCotacao(id) {
     const c = await contexto();
     telaCot(LOADER);
@@ -1179,10 +1223,12 @@
     const colF = m.fornecedores;
     const situ = f => f.revogado_em ? '<span class="neg-st s-perdida">link cancelado</span>' : f.respondido_em ? `<span class="neg-st s-fechada">respondeu ${dataBR(f.respondido_em)}</span>` : f.aberto_em ? '<span class="neg-st s-fornecedor">abriu, sem resposta</span>' : '<span class="neg-st">não abriu</span>';
     const t = telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${esc(k.titulo)}</h2>
-        <div class="muted">${esc(k.comprador || '—')} · ${j.aberta ? 'encerra' : 'encerrou'} em ${encerraTxt(k)}${k.filial_nome ? ' · entrega em ' + esc(k.filial_nome) : ''}${k.prazo_max_dias != null ? ' · entrega em até ' + k.prazo_max_dias + ' dias' : ''}${k.obs ? ' · ' + esc(k.obs) : ''}</div></div>
-        <div style="display:flex;gap:8px">${mexe ? '<button class="btn" id="cot-encerrar">Encerrar</button>' : ''}<button class="btn" id="cot-fechar">✕ Fechar</button></div></div>
+        <div class="muted">${esc(k.comprador || '—')} · ${j.aberta ? 'encerra em ' + encerraTxt(k) : (k.encerrada_em && k.encerra_em && new Date(k.encerrada_em) < new Date(k.encerra_em)
+          ? `encerrada em ${dataBR(k.encerrada_em)} às ${horaCurta(k.encerrada_em)}, antes da hora marcada (${encerraTxt(k)})` : 'encerrou em ' + encerraTxt(k))}${k.filial_nome ? ' · entrega em ' + esc(k.filial_nome) : ''}${k.prazo_max_dias != null ? ' · entrega em até ' + k.prazo_max_dias + ' dias' : ''}${k.obs ? ' · ' + esc(k.obs) : ''}</div></div>
+        <div style="display:flex;gap:8px">${mexe ? '<button class="btn" id="cot-encerrar" title="Encerra antes da hora e apura">Encerrar e apurar</button>' : ''}<button class="btn" id="cot-fechar">✕ Fechar</button></div></div>
+      ${j.apuracao ? mapaHTML(j) : ''}
       <div class="kpi-grid">
-        ${kpiSimples('Pelo melhor preço de cada item', m.melhor_total ? R0(m.melhor_total) : '—')}
+        ${kpiSimples('Pelo melhor preço de cada item', m.melhor_total ? R0(m.melhor_total) : '—', null, 'sem frete e sem a regra do mínimo')}
         ${kpiSimples(m.tudo_com ? 'Tudo com ' + m.tudo_com.fornecedor : 'Tudo com um só', m.tudo_com ? R0(m.tudo_com.total) : '—', null, m.tudo_com ? '' : 'ninguém cotou todos os itens ainda')}
         ${kpiSimples('Contra a última compra', m.economia == null ? '—' : (m.economia >= 0 ? 'economia de ' + R0(m.economia) : R0(-m.economia) + ' a mais'), m.economia > 0 ? 'var(--green)' : null)}
         ${kpiSimples('Responderam', `${int(m.n_respondidos)} de ${int(F2.length)}`)}
@@ -1213,7 +1259,20 @@
       <div class="neg-rodape"><button class="btn" id="cot-fechar2">Fechar</button></div>`);
     const recarregar = () => { $('#v-neg_cotacoes').dataset.pronto = ''; abrirCotacao(id); };
     $('#cot-fechar').onclick = $('#cot-fechar2').onclick = () => { fecharCot(); renderCotacoes(); };
-    const en = $('#cot-encerrar'); if (en) en.onclick = async () => { if (!confirm('Encerrar a cotação? Os links param de aceitar preço.')) return; try { await enviar(`/negociacao/api/cotacoes/${id}/encerrar`, {}); recarregar(); } catch (e) { toast(e.message, true); } };
+    const en = $('#cot-encerrar'); if (en) en.onclick = async () => {
+      if (!confirm('Encerrar agora e apurar? Os links param de aceitar proposta (quem ainda não respondeu fica de fora).')) return;
+      try { await enviar(`/negociacao/api/cotacoes/${id}/apurar`, { encerrar: true }); recarregar(); } catch (e) { toast(e.message, true); }
+    };
+    const rf = $('#apu-refazer'); if (rf) rf.onclick = async () => { try { await enviar(`/negociacao/api/cotacoes/${id}/apurar`, {}); toast('Apurada de novo ✓'); recarregar(); } catch (e) { toast(e.message, true); } };
+    t.querySelectorAll('[data-alt]').forEach(ch => ch.onclick = async () => { try { await enviar(`/negociacao/api/cotacoes/${id}/escolher`, { alternativa: +ch.dataset.alt }); recarregar(); } catch (e) { toast(e.message, true); } });
+    const lb = $('#apu-liberar'); if (lb) lb.onclick = async () => {
+      lb.disabled = true;
+      try {
+        const r = await enviar(`/negociacao/api/cotacoes/${id}/liberar`, {});
+        toast(r.status === 'aguardando_gestor' ? 'Enviada ao gestor: passa da alçada ou do orçamento' : 'Pedidos liberados ✓', r.status === 'aguardando_gestor');
+        recarregar();
+      } catch (e) { toast(e.message, true); lb.disabled = false; }
+    };
     const itemPorId = new Map(m.itens.map(l => [l.item_id, l]));
     const negociar = (forn, linhas) => {
       fecharCot();
