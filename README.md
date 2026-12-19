@@ -913,6 +913,22 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     `static/negociacao/negociacao.js` continua servível (código, sem dado; o repositório é público).
   - **Manual de uso** para comprador e gestor: `docs/MANUAL_NEGOCIACAO.md`.
   - Gate: `tests/test_negociacao_fase6.py`.
+- **Cotação 2.0 (plano `JOGA-Negociacao/PLANO-COTACOES.md`, fase B):** a cotação da fase 3 evolui
+  para a especificação de cotações com atacadistas/distribuidores (o que não se compra da indústria).
+  - **Abrir**: encerramento em **data e hora** (`encerra_em`, com fuso; checado pela hora do servidor a
+    cada envio), filial de entrega, prazo máximo de entrega (opcional) e, por convidado, **pedido mínimo
+    obrigatório** (0 = sem mínimo) e e-mail de pedidos — gravados na ficha comercial do fornecedor
+    (`neg_fornecedor`) e **copiados para a cotação** na publicação. Itens também pelo botão **"Cotar"**
+    do Abastecimento (só aparece com o módulo ligado: gancho `window.ABAST_COTAR`).
+  - **Proposta** (mesma tela no link e, depois, no portal): por item, embalagem de venda, **preço por
+    embalagem** (o vendedor digita como vende), quantidade disponível ou "não atende"; frete por pedido
+    ou "sem frete", condição de pagamento, prazo, validade. Cada envio é uma **versão** guardada em
+    `neg_cotacao_envio`; vale a última enviada no prazo. O formato antigo (preço por unidade) segue aceito.
+  - **Regra da embalagem** (`core.oferta_item`): quantidade arredondada **para cima** até a embalagem
+    fechada (como o `ceil` da sugestão de compra), teto de sobra de 10% (`neg_config.cot_teto_sobra_pct`);
+    disponível menor, prazo acima do máximo e proposta vencida tiram a oferta do item, com o motivo.
+    Custo comparado = o que se paga (quantidade efetiva × preço).
+  - Gate: `tests/test_negociacao_cotacao2.py` (+ fase 3 ajustada: mínimo obrigatório, encerramento com hora).
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

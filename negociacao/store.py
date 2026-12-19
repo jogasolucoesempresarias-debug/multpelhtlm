@@ -169,6 +169,44 @@ CREATE TABLE IF NOT EXISTS neg_cotacao_preco (
     atualizado_em TIMESTAMPTZ DEFAULT now(),
     UNIQUE (cot_forn_id, item_id)
 );
+-- cotação 2.0 (PLANO-COTACOES §4): encerramento com hora, filial de entrega, prazo máximo; proposta
+-- completa (embalagem, disponível, "não atende", frete, pagamento, validade, versão)
+ALTER TABLE neg_cotacao ADD COLUMN IF NOT EXISTS encerra_em TIMESTAMPTZ;
+ALTER TABLE neg_cotacao ADD COLUMN IF NOT EXISTS codfilial VARCHAR(10);
+ALTER TABLE neg_cotacao ADD COLUMN IF NOT EXISTS prazo_max_dias INTEGER;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS pedido_minimo NUMERIC;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS email_pedidos TEXT;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS frete NUMERIC;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS sem_frete BOOLEAN;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS condicao_pgto TEXT;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS validade DATE;
+ALTER TABLE neg_cotacao_forn ADD COLUMN IF NOT EXISTS versao INTEGER DEFAULT 0;
+ALTER TABLE neg_cotacao_preco ALTER COLUMN preco_un DROP NOT NULL;
+ALTER TABLE neg_cotacao_preco ADD COLUMN IF NOT EXISTS emb_qt NUMERIC DEFAULT 1;
+ALTER TABLE neg_cotacao_preco ADD COLUMN IF NOT EXISTS preco_emb NUMERIC;
+ALTER TABLE neg_cotacao_preco ADD COLUMN IF NOT EXISTS disponivel_emb NUMERIC;
+ALTER TABLE neg_cotacao_preco ADD COLUMN IF NOT EXISTS nao_atende BOOLEAN DEFAULT false;
+-- cada envio da proposta fica guardado: "vale a última versão enviada no prazo" e o histórico mostra as outras
+CREATE TABLE IF NOT EXISTS neg_cotacao_envio (
+    id           SERIAL PRIMARY KEY,
+    cot_forn_id  INTEGER NOT NULL REFERENCES neg_cotacao_forn(id),
+    enviado_em   TIMESTAMPTZ DEFAULT now(),
+    versao       INTEGER,
+    origem       TEXT,
+    conteudo     JSONB
+);
+-- ficha comercial do fornecedor (termo comercial: mora na Negociação). O mínimo e o e-mail são
+-- COPIADOS para a cotação na publicação: mudar a ficha depois não mexe em cotação em andamento.
+CREATE TABLE IF NOT EXISTS neg_fornecedor (
+    codfornec      INTEGER PRIMARY KEY,
+    pedido_minimo  NUMERIC,
+    email_pedidos  TEXT,
+    condicao_pgto  TEXT,
+    frete_padrao   NUMERIC,
+    sem_frete      BOOLEAN DEFAULT false,
+    atualizado_em  TIMESTAMPTZ DEFAULT now(),
+    atualizado_por INTEGER
+);
 """
 
 
@@ -375,10 +413,12 @@ def _novo_token(cur, forn_id):
 def cotacao_criar(dados, itens, fornecedores, uid):
     """→ (id, {codfornec: token}). Itens e fornecedores numa transação só."""
     with _conn() as c, c.cursor() as cur:
-        cur.execute("""INSERT INTO neg_cotacao (titulo, codcomprador, comprador, unidade, prazo, obs, criado_por)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        cur.execute("""INSERT INTO neg_cotacao (titulo, codcomprador, comprador, unidade, prazo, obs, criado_por,
+                         encerra_em, codfilial, prazo_max_dias)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                     (dados["titulo"], dados["codcomprador"], dados["comprador"], dados.get("unidade"),
-                     dados["prazo"], dados.get("obs"), uid))
+                     dados["prazo"], dados.get("obs"), uid, dados.get("encerra_em"), dados.get("codfilial"),
+                     dados.get("prazo_max_dias")))
         cid = cur.fetchone()[0]
         for it in itens:
             cur.execute("""INSERT INTO neg_cotacao_item (cotacao_id, codprod, descricao, qt_un, qtunitcx, custo_ref, preco_venda)
@@ -386,9 +426,11 @@ def cotacao_criar(dados, itens, fornecedores, uid):
                         (cid, it["codprod"], it.get("descricao"), it["qt_un"], it.get("qtunitcx"),
                          it.get("custo_ref"), it.get("preco_venda")))
         tokens = {}
-        for cod, nome in fornecedores:
-            cur.execute("INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor) VALUES (%s,%s,%s) RETURNING id",
-                        (cid, cod, nome))
+        for f in fornecedores:
+            cod, nome = f[0], f[1]
+            minimo, email = (f[2], f[3]) if len(f) > 3 else (None, None)
+            cur.execute("""INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor, pedido_minimo, email_pedidos)
+                           VALUES (%s,%s,%s,%s,%s) RETURNING id""", (cid, cod, nome, minimo, email))
             tokens[cod] = _novo_token(cur, cur.fetchone()[0])
     return cid, tokens
 
@@ -415,19 +457,25 @@ def cotacao_obter(cid):
         cur.execute("SELECT * FROM neg_cotacao_item WHERE cotacao_id = %s ORDER BY id", (cid,))
         itens = [_iso(dict(r)) for r in cur.fetchall()]
         cur.execute("""SELECT id, codfornec, fornecedor, link_gerado_em, aberto_em, respondido_em, revogado_em,
-                              prazo_dias, obs, origem, token_hash IS NOT NULL AS tem_link
+                              prazo_dias, obs, origem, token_hash IS NOT NULL AS tem_link, pedido_minimo, email_pedidos,
+                              frete, sem_frete, condicao_pgto, validade, COALESCE(versao, 0) AS versao
                          FROM neg_cotacao_forn WHERE cotacao_id = %s ORDER BY id""", (cid,))
         forns = [_iso(dict(r)) for r in cur.fetchall()]
-        cur.execute("""SELECT p.cot_forn_id, p.item_id, p.preco_un FROM neg_cotacao_preco p
+        for f in forns:
+            for k in ("pedido_minimo", "frete"):
+                f[k] = float(f[k]) if f.get(k) is not None else None
+        cur.execute("""SELECT p.cot_forn_id, p.item_id, p.preco_un, p.emb_qt, p.preco_emb, p.disponivel_emb,
+                              COALESCE(p.nao_atende, false) AS nao_atende FROM neg_cotacao_preco p
                          JOIN neg_cotacao_forn f ON f.id = p.cot_forn_id WHERE f.cotacao_id = %s""", (cid,))
         precos = [_iso(dict(r)) for r in cur.fetchall()]
     return {**_iso(dict(cot)), "itens": itens, "fornecedores": forns, "precos": precos}
 
 
-def cotacao_add_fornecedor(cid, cod, nome):
+def cotacao_add_fornecedor(cid, cod, nome, minimo=None, email=None):
     with _conn() as c, c.cursor() as cur:
-        cur.execute("""INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor) VALUES (%s,%s,%s)
-                       ON CONFLICT (cotacao_id, codfornec) DO NOTHING RETURNING id""", (cid, cod, nome))
+        cur.execute("""INSERT INTO neg_cotacao_forn (cotacao_id, codfornec, fornecedor, pedido_minimo, email_pedidos)
+                       VALUES (%s,%s,%s,%s,%s)
+                       ON CONFLICT (cotacao_id, codfornec) DO NOTHING RETURNING id""", (cid, cod, nome, minimo, email))
         r = cur.fetchone()
         if not r:
             return None
@@ -468,6 +516,62 @@ def cotacao_salvar_precos(forn_id, precos, prazo_dias=None, obs=None, origem="fo
                             (forn_id, item_id, preco))
         cur.execute("""UPDATE neg_cotacao_forn SET respondido_em = now(), prazo_dias = %s, obs = %s, origem = %s
                        WHERE id = %s""", (prazo_dias, obs, origem, forn_id))
+
+
+def cotacao_salvar_proposta(forn_id, itens, cab, origem="fornecedor"):
+    """Grava a proposta (portal, link ou digitada pelo comprador): ofertas dos itens enviados (None =
+    tirou o item), cabeçalho, versão + 1 e uma cópia do envio no histórico. → versão nova."""
+    with _conn() as c, c.cursor() as cur:
+        for iid, of in itens.items():
+            if of is None:
+                cur.execute("DELETE FROM neg_cotacao_preco WHERE cot_forn_id=%s AND item_id=%s", (forn_id, iid))
+                continue
+            cur.execute("""INSERT INTO neg_cotacao_preco (cot_forn_id, item_id, preco_un, emb_qt, preco_emb, disponivel_emb, nao_atende)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s)
+                           ON CONFLICT (cot_forn_id, item_id) DO UPDATE SET preco_un=EXCLUDED.preco_un, emb_qt=EXCLUDED.emb_qt,
+                             preco_emb=EXCLUDED.preco_emb, disponivel_emb=EXCLUDED.disponivel_emb,
+                             nao_atende=EXCLUDED.nao_atende, atualizado_em=now()""",
+                        (forn_id, iid, of.get("preco_un"), of.get("emb_qt") or 1, of.get("preco_emb"),
+                         of.get("disponivel_emb"), bool(of.get("nao_atende"))))
+        sets = ["respondido_em = now()", "origem = %s", "versao = COALESCE(versao, 0) + 1", "prazo_dias = %s", "obs = %s"]
+        vals = [origem, cab.get("prazo_dias"), cab.get("obs")]
+        for k in ("frete", "sem_frete", "condicao_pgto", "validade"):
+            if k in cab:
+                sets.append(f"{k} = %s"); vals.append(cab[k])
+        cur.execute(f"UPDATE neg_cotacao_forn SET {', '.join(sets)} WHERE id = %s RETURNING versao", vals + [forn_id])
+        versao = cur.fetchone()[0]
+        conteudo = {"itens": {str(k): v for k, v in itens.items()},
+                    "cabecalho": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in cab.items()}}
+        cur.execute("INSERT INTO neg_cotacao_envio (cot_forn_id, versao, origem, conteudo) VALUES (%s,%s,%s,%s)",
+                    (forn_id, versao, origem, Json(conteudo)))
+        return versao
+
+
+def fornecedor_fichas(cods):
+    """{codfornec: ficha} dos fornecedores pedidos (só os que têm ficha)."""
+    if not cods:
+        return {}
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_fornecedor WHERE codfornec = ANY(%s)", (list(cods),))
+        out = {}
+        for r in cur.fetchall():
+            d = _iso(dict(r))
+            for k in ("pedido_minimo", "frete_padrao"):
+                d[k] = float(d[k]) if d.get(k) is not None else None
+            out[r["codfornec"]] = d
+        return out
+
+
+def fornecedor_ficha_salvar(cod, dados, uid):
+    with _conn() as c, c.cursor() as cur:
+        cols = [k for k in ("pedido_minimo", "email_pedidos", "condicao_pgto", "frete_padrao", "sem_frete") if k in dados]
+        cur.execute(f"""INSERT INTO neg_fornecedor (codfornec, {', '.join(cols)}, atualizado_em, atualizado_por)
+                        VALUES (%s, {', '.join(['%s'] * len(cols))}, now(), %s)
+                        ON CONFLICT (codfornec) DO UPDATE SET {', '.join(f'{k} = EXCLUDED.{k}' for k in cols)},
+                          atualizado_em = now(), atualizado_por = EXCLUDED.atualizado_por""",
+                    [cod] + [dados[k] for k in cols] + [uid])
+        cur.execute("INSERT INTO multpel_log (usuario_id, rota, parametros) VALUES (%s, %s, %s)",
+                    (uid, "negociacao:ficha_fornecedor", json.dumps({"codfornec": cod, **{k: dados[k] for k in cols}}, default=str)))
 
 
 def cotacao_por_token(token):

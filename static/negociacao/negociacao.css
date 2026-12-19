@@ -240,3 +240,13 @@ html.neg-tela-aberta .ia-fab, html.neg-tela-aberta .ia-box { display: none !impo
 /* Aviso de SUCESSO: o estoque.css só tem o vermelho (`.toast`), e "Negociação salva ✓" em vermelho
    se lê como erro. Vale também para os avisos de sucesso do Compras nesta instância. */
 .toast.ok { background: var(--green); color: var(--sobre-accent); }
+
+/* cotação 2.0 */
+.neg-dh { display: flex; gap: 6px; }
+.neg-dh input { flex: 1; min-width: 0; }
+.neg-cot-mat td.neg-fora { color: var(--text-mute); text-decoration: line-through; text-decoration-thickness: 1px; }
+.neg-cot-mat td.neg-fora .neg-sub { text-decoration: none; display: block; }
+.cot-min, .cot-email { width: 100%; }
+.cot-email { min-width: 190px; }
+.cot-min { text-align: right; max-width: 120px; }
+input.neg-falta { border-color: var(--red) !important; box-shadow: 0 0 0 1px var(--red) inset; }

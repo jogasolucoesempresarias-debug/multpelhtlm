@@ -62,6 +62,8 @@
   const maisDias = (n, base) => { const d = base ? new Date(base + 'T12:00') : new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
   const dataBR = s => { if (!s) return '—'; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a.slice(2)}`; };
   const horaBR = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR') + ' ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); };
+  const horaCurta = s => new Date(s).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
+  const encerraTxt = k => k.encerra_em ? `${dataBR(k.encerra_em)} às ${horaCurta(k.encerra_em)}` : dataBR(k.prazo);
   const qs = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   const unidade = () => (typeof S !== 'undefined' && S.unidade) || '';
   /* Número digitado do jeito brasileiro: "7,70", "1.234,56" e "60.000" (milhar) — o campo
@@ -1058,16 +1060,23 @@
     };
   }
 
-  function novaCotacao(c) {
+  function novaCotacao(c, preset) {
     const C = { itens: new Map(), forns: new Map() };
+    ((preset && preset.itens) || []).forEach(it => {
+      const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 0;
+      C.itens.set(it.codprod, { codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx, cx: fx ? Math.ceil((+it.qt_un || 0) / fx) : (+it.qt_un || 0) });
+    });
+    const horaPadrao = '17:00';
     const t = telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">Nova cotação</h2>
-        <div class="muted">Escolha os produtos e os fornecedores. Cada fornecedor recebe um link próprio e só vê os produtos e as quantidades.</div></div>
+        <div class="muted">Escolha os produtos e os atacadistas/distribuidores. Cada um recebe um link próprio, vê só os produtos e as quantidades, e informa preço, embalagem, quantidade disponível, frete e condições. No encerramento, o sistema apura a melhor combinação.</div></div>
         <button class="btn" id="cot-fechar">✕ Fechar</button></div>
       <div class="neg-cot-form">
         <div class="neg-campos">
           <label><span class="neg-lbl">Nome da cotação</span><input type="text" id="cot-titulo" maxlength="120" value="Cotação de ${dataBR(hojeISO())}"></label>
-          <label><span class="neg-lbl">Resposta até</span><input type="date" id="cot-prazo" value="${maisDias(2)}" min="${hojeISO()}"></label>
-          <label><span class="neg-lbl">Recado para o fornecedor (opcional)</span><input type="text" id="cot-obs" maxlength="500" placeholder="ex.: preço com entrega no CD"></label>
+          <label><span class="neg-lbl">Encerra em</span><span class="neg-dh"><input type="date" id="cot-prazo" value="${maisDias(2)}" min="${hojeISO()}"><input type="time" id="cot-hora" value="${horaPadrao}" step="900"></span></label>
+          ${(c.filiais || []).length ? `<label><span class="neg-lbl">Entregar em</span><select id="cot-filial" class="fb-control">${c.filiais.map(f => `<option value="${esc(f.codfilial)}">${esc(f.nome)}</option>`).join('')}</select></label>` : ''}
+          <label><span class="neg-lbl">Prazo máximo de entrega (dias, opcional)</span><input type="text" inputmode="numeric" id="cot-pmax" maxlength="3" placeholder="sem limite"></label>
+          <label class="neg-campo-l"><span class="neg-lbl">Recado para o fornecedor (opcional)</span><input type="text" id="cot-obs" maxlength="500" placeholder="ex.: preço com entrega no CD"></label>
         </div>
         <div class="neg-duas">
           <div class="panel"><h3>Produtos <span class="muted" id="cot-nitens"></span></h3>
@@ -1075,6 +1084,7 @@
             <div class="neg-busca-l"><input type="text" id="cot-sugforn" class="search" placeholder="ou puxar as sugestões de compra de um fornecedor…" autocomplete="off"><div id="cot-sugforn-res" class="neg-sugestoes"></div></div>
             <div id="cot-itens"></div></div>
           <div class="panel"><h3>Fornecedores que vão cotar <span class="muted" id="cot-nforn"></span></h3>
+            <div class="muted neg-mini" style="margin-bottom:8px">O pedido mínimo (em mercadorias, sem frete; 0 se não houver) é obrigatório: a apuração não manda pedido abaixo dele. Fica gravado na ficha do fornecedor para as próximas.</div>
             <div class="neg-busca-l"><input type="text" id="cot-forn" class="search" placeholder="buscar fornecedor…" autocomplete="off"><div id="cot-forn-res" class="neg-sugestoes"></div></div>
             <div id="cot-forns" class="neg-chips-forn"></div></div>
         </div>
@@ -1086,7 +1096,13 @@
           <td class="r"><input type="text" inputmode="decimal" autocomplete="off" class="cot-cx" value="${numIn(it.cx)}" placeholder="${fx ? 'cx' : 'un'}"></td><td class="r num">${int((it.cx || 0) * (fx || 1))}</td>
           <td><a href="#" class="cot-tira" title="Tirar">✕</a></td></tr>`; }).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhum produto ainda.</div>';
       $('#cot-nitens').textContent = C.itens.size || '';
-      $('#cot-forns').innerHTML = [...C.forns.values()].map(f => `<span class="neg-chip-f">${esc(f.fornecedor)} <a href="#" data-tira="${f.codfornec}">✕</a></span>`).join('') || '<div class="muted neg-mini">Nenhum fornecedor ainda.</div>';
+      $('#cot-forns').innerHTML = C.forns.size ? `<table class="neg-cot-itens"><thead><tr><th>Fornecedor</th><th class="r">Pedido mínimo (R$)</th><th>E-mail de pedidos</th><th></th></tr></thead><tbody>
+        ${[...C.forns.values()].map(f => `<tr data-cf="${f.codfornec}"><td><b>${esc(f.fornecedor)}</b></td>
+          <td class="r"><input type="text" inputmode="decimal" class="cot-min ${f.minimo == null || f.minimo === '' ? 'neg-falta' : ''}" value="${f.minimo == null ? '' : numIn(f.minimo) || '0'}" placeholder="obrigatório"></td>
+          <td><input type="text" class="cot-email" value="${esc(f.email || '')}" placeholder="opcional (vai no pedido)"></td>
+          <td><a href="#" data-tira="${f.codfornec}" title="Tirar">✕</a></td></tr>`).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhum fornecedor ainda.</div>';
+      t.querySelectorAll('.cot-min').forEach(inp => inp.oninput = () => { const f = C.forns.get(+inp.closest('tr').dataset.cf); f.minimo = inp.value.trim() === '' ? null : num(inp.value); inp.classList.toggle('neg-falta', f.minimo == null); });
+      t.querySelectorAll('.cot-email').forEach(inp => inp.oninput = () => { C.forns.get(+inp.closest('tr').dataset.cf).email = inp.value.trim(); });
       $('#cot-nforn').textContent = C.forns.size || '';
       t.querySelectorAll('.cot-cx').forEach(inp => inp.oninput = () => { const it = C.itens.get(+inp.closest('tr').dataset.cod); it.cx = num(inp.value); const fx = +it.qtunitcx > 1 ? +it.qtunitcx : 1; inp.closest('tr').children[2].textContent = int(it.cx * fx); });
       t.querySelectorAll('.cot-tira').forEach(a => a.onclick = e => { e.preventDefault(); C.itens.delete(+a.closest('tr').dataset.cod); pintar(); });
@@ -1108,26 +1124,39 @@
       });
     typeahead($('#cot-forn'), $('#cot-forn-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
       x => `<b>${esc(x.fornecedor)}</b> <span class="muted">· ${x.codfornec}</span>`,
-      x => { C.forns.set(x.codfornec, x); pintar(); });
+      async x => {
+        C.forns.set(x.codfornec, { ...x, minimo: null, email: '' }); pintar();
+        try {   // a ficha comercial do fornecedor preenche o mínimo e o e-mail (o comprador corrige)
+          const j = await getJSON('/negociacao/api/fornecedores/fichas?cods=' + x.codfornec);
+          const fi = j.fichas[String(x.codfornec)];
+          if (fi && C.forns.has(x.codfornec)) { Object.assign(C.forns.get(x.codfornec), { minimo: fi.pedido_minimo, email: fi.email_pedidos || '' }); pintar(); }
+        } catch (e) { /* sem ficha: o comprador digita */ }
+      });
     pintar();
     $('#cot-fechar').onclick = $('#cot-cancelar').onclick = () => { if (!C.itens.size || confirm('Sair sem criar a cotação?')) fecharCot(); };
     $('#cot-criar').onclick = async () => {
       const itens = [...C.itens.values()].filter(it => it.cx > 0).map(it => ({ codprod: it.codprod, qt_un: it.cx * (+it.qtunitcx > 1 ? +it.qtunitcx : 1) }));
       if (!itens.length) { toast('Digite as caixas de ao menos um produto.', true); return; }
       if (!C.forns.size) { toast('Escolha ao menos um fornecedor.', true); return; }
+      const semMin = [...C.forns.values()].filter(f => f.minimo == null || f.minimo === '' || Number.isNaN(f.minimo));
+      if (semMin.length) { toast('Defina o pedido mínimo (0 se não houver): ' + semMin.map(f => f.fornecedor).join(', '), true); const i = t.querySelector('.cot-min.neg-falta'); if (i) i.focus(); return; }
       const b = $('#cot-criar'); b.disabled = true;
       try {
-        const r = await enviar('/negociacao/api/cotacoes', { titulo: $('#cot-titulo').value, prazo: $('#cot-prazo').value, obs: $('#cot-obs').value,
-          unidade: unidade(), itens, fornecedores: [...C.forns.keys()] });
+        const encerra = `${$('#cot-prazo').value}T${$('#cot-hora').value || horaPadrao}`;
+        const fl = $('#cot-filial');
+        const r = await enviar('/negociacao/api/cotacoes', { titulo: $('#cot-titulo').value, encerra_em: encerra, obs: $('#cot-obs').value,
+          codfilial: fl ? fl.value : null, prazo_max_dias: $('#cot-pmax').value || null,
+          unidade: unidade(), itens, fornecedores: [...C.forns.values()].map(f => ({ codfornec: f.codfornec, pedido_minimo: f.minimo, email_pedidos: f.email || null })) });
         $('#v-neg_cotacoes').dataset.pronto = '';
-        mostrarLinks(r.links, $('#cot-titulo').value, $('#cot-prazo').value, () => abrirCotacao(r.id));
+        mostrarLinks(r.links, $('#cot-titulo').value, r.encerra_em, () => abrirCotacao(r.id));
       } catch (e) { toast(e.message, true); b.disabled = false; }
     };
   }
 
   /* Os links aparecem UMA vez: o banco guarda só o hash do código. Depois, só gerando um novo. */
   function mostrarLinks(links, titulo, prazo, depois) {
-    const msg = l => `Olá! Segue a cotação "${titulo}". Responda até ${dataBR(prazo)} por este link: ${l.url}`;
+    const ate = String(prazo || '').length > 10 ? `${dataBR(prazo)} às ${horaCurta(prazo)}` : dataBR(prazo);
+    const msg = l => `Olá! Segue a cotação "${titulo}". Envie sua proposta até ${ate} por este link: ${l.url}`;
     openModal(`<h3>Links da cotação</h3>
       <div class="neg-alerta">Envie agora. Por segurança, o link não fica visível depois — se precisar, gere um novo (o antigo para de funcionar).</div>
       ${links.map((l, i) => `<div class="neg-link-l"><div><b>${esc(l.fornecedor)}</b><div class="neg-sub neg-url">${esc(l.url)}</div></div>
@@ -1150,7 +1179,7 @@
     const colF = m.fornecedores;
     const situ = f => f.revogado_em ? '<span class="neg-st s-perdida">link cancelado</span>' : f.respondido_em ? `<span class="neg-st s-fechada">respondeu ${dataBR(f.respondido_em)}</span>` : f.aberto_em ? '<span class="neg-st s-fornecedor">abriu, sem resposta</span>' : '<span class="neg-st">não abriu</span>';
     const t = telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${esc(k.titulo)}</h2>
-        <div class="muted">${esc(k.comprador || '—')} · resposta até ${dataBR(k.prazo)} · ${j.aberta ? 'aberta' : 'encerrada'}${k.obs ? ' · ' + esc(k.obs) : ''}</div></div>
+        <div class="muted">${esc(k.comprador || '—')} · ${j.aberta ? 'encerra' : 'encerrou'} em ${encerraTxt(k)}${k.filial_nome ? ' · entrega em ' + esc(k.filial_nome) : ''}${k.prazo_max_dias != null ? ' · entrega em até ' + k.prazo_max_dias + ' dias' : ''}${k.obs ? ' · ' + esc(k.obs) : ''}</div></div>
         <div style="display:flex;gap:8px">${mexe ? '<button class="btn" id="cot-encerrar">Encerrar</button>' : ''}<button class="btn" id="cot-fechar">✕ Fechar</button></div></div>
       <div class="kpi-grid">
         ${kpiSimples('Pelo melhor preço de cada item', m.melhor_total ? R0(m.melhor_total) : '—')}
@@ -1158,16 +1187,24 @@
         ${kpiSimples('Contra a última compra', m.economia == null ? '—' : (m.economia >= 0 ? 'economia de ' + R0(m.economia) : R0(-m.economia) + ' a mais'), m.economia > 0 ? 'var(--green)' : null)}
         ${kpiSimples('Responderam', `${int(m.n_respondidos)} de ${int(F2.length)}`)}
       </div>
-      <div class="panel"><h3>Preços por unidade</h3><div class="tbl-wrap"><table class="neg-cot-mat"><thead><tr><th>Produto</th><th class="r">Unidades</th><th class="r">Última compra</th>
+      <div class="panel"><h3>Preços por unidade <span class="muted neg-mini">riscado = não concorre (passe o mouse ou toque para ver o motivo) · sobra pela embalagem até ${int(j.teto_sobra_pct)}%</span></h3><div class="tbl-wrap"><table class="neg-cot-mat"><thead><tr><th>Produto</th><th class="r">Unidades</th><th class="r">Última compra</th>
         ${colF.map(f => `<th class="r">${esc(f.fornecedor)}</th>`).join('')}<th></th></tr></thead><tbody>
         ${m.itens.map(l => `<tr><td><span class="muted">${l.codprod}</span> ${esc(l.descricao || '')}</td><td class="r num">${int(l.qt_un)}</td><td class="r num muted">${l.custo_ref ? money(l.custo_ref) : '—'}</td>
-          ${colF.map(f => { const v = l.ofertas[f.id]; return `<td class="r num ${v && f.id === l.melhor_forn ? 'neg-melhor' : ''}">${v ? money(v) : '<span class="muted">—</span>'}</td>`; }).join('')}
+          ${colF.map(f => { const v = l.ofertas[f.id], d = (l.detalhe || {})[f.id] || {};
+            if (d.motivo === 'não atende') return '<td class="r neg-mini muted">não atende</td>';
+            if (!v) return '<td class="r num"><span class="muted">—</span></td>';
+            const extra = d.elegivel ? (d.emb_qt > 1 ? `<div class="neg-sub">${int(d.embalagens)} × ${int(d.emb_qt)} = ${int(d.qt_efetiva)} un${d.sobra_pct ? ' (+' + dec(d.sobra_pct, 0) + '%)' : ''}</div>` : '') : `<div class="neg-sub neg-ruim">${esc(d.motivo || '')}</div>`;
+            return `<td class="r num ${d.elegivel && f.id === l.melhor_forn ? 'neg-melhor' : ''} ${d.elegivel ? '' : 'neg-fora'}" title="${esc(d.elegivel ? 'R$ ' + money(d.custo) + ' por ' + int(d.qt_efetiva) + ' un' : d.motivo || '')}">${money(v)}${extra}</td>`; }).join('')}
           <td class="r">${l.melhor_forn && c.papel !== 'leitura' ? `<button class="btn sm" data-neg-item="${l.item_id}">Negociar</button>` : ''}</td></tr>`).join('')}
-        <tr class="neg-cot-tot"><td colspan="3"><b>Total</b> <span class="muted">(só os itens cotados)</span></td>${colF.map(f => `<td class="r num"><b>${f.total ? R0(f.total) : '—'}</b><div class="neg-sub">${f.n_cotados} de ${m.itens.length}</div></td>`).join('')}<td></td></tr>
+        <tr class="neg-cot-tot"><td colspan="3"><b>Total</b> <span class="muted">(só os itens que concorrem, sem frete)</span></td>${colF.map(f => `<td class="r num"><b>${f.total ? R0(f.total) : '—'}</b><div class="neg-sub">${f.n_cotados} de ${m.itens.length}${f.pedido_minimo ? ' · mín. ' + R0(f.pedido_minimo) : ''}</div></td>`).join('')}<td></td></tr>
       </tbody></table></div></div>
       <div class="panel"><h3>Fornecedores</h3>
         ${F2.map(f => { const pf = colF.find(x => x.id === f.id) || {}; return `<div class="neg-cot-f" data-fid="${f.id}">
-          <div><b>${esc(f.fornecedor)}</b> ${situ(f)}<div class="neg-sub">${[f.prazo_dias != null ? 'entrega em ' + f.prazo_dias + ' dias' : '', f.obs ? esc(f.obs) : '', f.origem === 'comprador' ? 'preço digitado pelo comprador' : ''].filter(Boolean).join(' · ')}</div></div>
+          <div><b>${esc(f.fornecedor)}</b> ${situ(f)}${f.versao > 1 ? ` <span class="muted neg-mini">versão ${f.versao}</span>` : ''}<div class="neg-sub">${[
+            f.pedido_minimo != null ? 'mínimo ' + (f.pedido_minimo ? R0(f.pedido_minimo) : 'nenhum') : 'sem pedido mínimo definido',
+            f.respondido_em ? (f.sem_frete ? 'sem frete' : f.frete != null ? 'frete ' + R0(f.frete) : 'frete não informado') : '',
+            f.condicao_pgto ? esc(f.condicao_pgto) : '', f.prazo_dias != null ? 'entrega em ' + f.prazo_dias + ' dias' : '',
+            f.validade ? 'válida até ' + dataBR(f.validade) : '', f.obs ? esc(f.obs) : '', f.origem === 'comprador' ? 'preço digitado pelo comprador' : ''].filter(Boolean).join(' · ')}</div></div>
           <div class="neg-link-b">${pf.n_cotados && c.papel !== 'leitura' ? '<button class="btn sm primary" data-neg-forn>Negociar com ele</button>' : ''}
             ${mexe ? `<button class="btn sm" data-digitar>Digitar preços</button><button class="btn sm" data-link>Novo link</button>${f.revogado_em ? '' : '<button class="btn sm" data-revogar>Cancelar link</button>'}` : ''}</div>
           <div class="neg-digitar" hidden></div></div>`; }).join('')}
@@ -1246,6 +1283,15 @@
       el.querySelectorAll('.neg-linha').forEach(tr => { tr.onclick = () => abrirDetalhe(+tr.dataset.id); tr.onkeydown = e => { if (e.key === 'Enter') abrirDetalhe(+tr.dataset.id); }; });
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir a conferência (${esc(e.message)}).</div>`; }
   }
+
+  /* "Cotar" no Abastecimento do Gestão de Estoque (o estoque.js mostra o botão só se esta função
+     existir — instância sem o módulo não muda nada): abre a cotação com os itens da sugestão, em
+     unidades (a mesma sugestão CEILADA do "Gerar pedido"). */
+  window.ABAST_COTAR = async gr => {
+    const c = await contexto();
+    if (c.papel === 'leitura') { toast('Seu acesso é de leitura.', true); return; }
+    novaCotacao(c, { itens: (gr.itens || []).filter(it => (+it.qtd || 0) > 0).map(it => ({ codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx, qt_un: +it.qtd })) });
+  };
 
   window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_conferencia: renderConferencia };
 })();

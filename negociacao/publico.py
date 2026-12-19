@@ -6,7 +6,7 @@
   monta o link). Link novo = código novo; o antigo morre. O comprador pode revogar;
 - responde só a cotação daquele fornecedor: itens e quantidades. NADA de custo, estoque, preço de
   venda, código interno, outro fornecedor ou preço de concorrente;
-- aceita preço só até o fim do dia do prazo e só para itens da própria cotação (`core.validar_precos`);
+- aceita proposta só até o ENCERRAMENTO (data e hora) e só para itens da própria cotação (`core.validar_proposta`);
 - limite de requisições por IP (memória do processo — é freio, não muro: o código do link é que
   protege), e cabeçalhos que impedem cache, indexação, vazamento do link pelo Referer e iframe;
 - a página é autocontida (CSS e JS inline): não carrega nada do painel.
@@ -15,7 +15,6 @@ import os
 import threading
 import time
 from collections import deque
-from datetime import date
 
 from flask import Blueprint, jsonify, request, send_from_directory
 
@@ -92,31 +91,73 @@ def pagina(token):
     return send_from_directory(_DIR, "cotacao.html")
 
 
+def _f(v):
+    return float(v) if v not in (None, "") else None
+
+
+def proposta_para_tela(cot_id, forn, aceita):
+    """O que a tela de proposta precisa (link público E portal usam a mesma): o pedido e a proposta
+    atual. SÓ o que o fornecedor precisa para cotar — nada de custo, estoque, preço de venda, código
+    interno ou outro fornecedor."""
+    c = store.cotacao_obter(cot_id)
+    cot = {k: v for k, v in c.items() if k not in ("itens", "fornecedores", "precos")}
+    meus = {p["item_id"]: p for p in c["precos"] if p["cot_forn_id"] == forn["id"]}
+    f = next((x for x in c["fornecedores"] if x["id"] == forn["id"]), forn)
+    ficha = {} if f.get("respondido_em") else (store.fornecedor_fichas([f["codfornec"]]).get(f["codfornec"]) or {})
+    try:
+        from estoque import routes as ER
+        entrega = ER.NOMES_FILIAL.get(str(cot.get("codfilial"))) if cot.get("codfilial") else None
+    except Exception:                                              # noqa: BLE001
+        entrega = None
+    return {
+        "ok": True,
+        "empresa": os.getenv("EMPRESA_RAZAO", "").strip() or "Comprador",
+        "titulo": cot["titulo"],
+        "comprador": ((cot.get("comprador") or "").split() or [""])[0].title(),
+        "fornecedor": f.get("fornecedor"),
+        "prazo": cot["prazo"], "encerra_em": cot.get("encerra_em"),
+        "entrega": entrega, "prazo_max_dias": cot.get("prazo_max_dias"),
+        "obs_cotacao": cot.get("obs"),
+        "aceita": aceita,
+        "respondido_em": f.get("respondido_em"), "versao": f.get("versao") or 0,
+        "prazo_dias": f.get("prazo_dias"), "obs": f.get("obs"),
+        "frete": f.get("frete") if f.get("respondido_em") else ficha.get("frete_padrao"),
+        "sem_frete": f.get("sem_frete") if f.get("respondido_em") else ficha.get("sem_frete"),
+        "condicao_pgto": f.get("condicao_pgto") if f.get("respondido_em") else ficha.get("condicao_pgto"),
+        "validade": f.get("validade"),
+        "itens": [{"id": it["id"], "descricao": it.get("descricao"), "qt_un": _f(it["qt_un"]),
+                   "qtunitcx": _f(it.get("qtunitcx")),
+                   "oferta": ({"nao_atende": bool(meus[it["id"]].get("nao_atende")), "emb_qt": _f(meus[it["id"]].get("emb_qt")) or 1,
+                               "preco_emb": _f(meus[it["id"]].get("preco_emb")) or _f(meus[it["id"]].get("preco_un")),
+                               "disponivel_emb": _f(meus[it["id"]].get("disponivel_emb"))} if it["id"] in meus else None)}
+                  for it in c["itens"]],
+    }
+
+
+def receber_proposta(cot, forn, body, origem):
+    """Valida e grava a proposta (link público ou portal). → (resposta, status)."""
+    if not core.cotacao_aceita_resposta(cot, forn, core.agora_brt()):
+        return {"ok": False, "error": "Esta cotação está encerrada."}, 410
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "Envio inválido."}, 400
+    c = store.cotacao_obter(cot["id"])
+    try:
+        itens, cab = core.validar_proposta(body, [it["id"] for it in c["itens"]], core.agora_brt().date())
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}, 400
+    if not any(v for v in itens.values()):
+        return {"ok": False, "error": "Informe o preço de ao menos um item (ou marque \"não atende\")."}, 400
+    versao = store.cotacao_salvar_proposta(forn["id"], itens, cab, origem=origem)
+    return {"ok": True, "versao": versao}, 200
+
+
 @bp_publico.route("/<token>/dados")
 def dados(token):
     cot, forn, erro = _carregar(token)
     if erro:
         return erro
     store.cotacao_marcar_aberto(forn["id"])
-    c = store.cotacao_obter(cot["id"])
-    meus = {p["item_id"]: p["preco_un"] for p in c["precos"] if p["cot_forn_id"] == forn["id"]}
-    return jsonify({
-        "ok": True,
-        "empresa": os.getenv("EMPRESA_RAZAO", "").strip() or "Comprador",
-        "titulo": cot["titulo"],
-        "comprador": ((cot.get("comprador") or "").split() or [""])[0].title(),
-        "fornecedor": forn.get("fornecedor"),
-        "prazo": cot["prazo"],
-        "obs_cotacao": cot.get("obs"),
-        "aceita": core.cotacao_aceita_resposta(cot, forn, date.today()),
-        "respondido_em": forn.get("respondido_em"),
-        "prazo_dias": forn.get("prazo_dias"),
-        "obs": forn.get("obs"),
-        # SÓ o que o fornecedor precisa para cotar: o que é e quanto. Nada de custo, estoque,
-        # preço de venda, código interno ou outro fornecedor.
-        "itens": [{"id": it["id"], "descricao": it.get("descricao"), "qt_un": it["qt_un"],
-                   "qtunitcx": it.get("qtunitcx"), "preco_un": meus.get(it["id"])} for it in c["itens"]],
-    })
+    return jsonify(proposta_para_tela(cot["id"], forn, core.cotacao_aceita_resposta(cot, forn, core.agora_brt())))
 
 
 @bp_publico.route("/<token>", methods=["POST"])
@@ -124,24 +165,5 @@ def responder(token):
     cot, forn, erro = _carregar(token)
     if erro:
         return erro
-    if not core.cotacao_aceita_resposta(cot, forn, date.today()):
-        return jsonify({"ok": False, "error": "Esta cotação está encerrada."}), 410
-    body = request.get_json(silent=True)
-    if not isinstance(body, dict):
-        return jsonify({"ok": False, "error": "Envio inválido."}), 400
-    c = store.cotacao_obter(cot["id"])
-    try:
-        precos = core.validar_precos(body.get("precos"), [it["id"] for it in c["itens"]])
-    except ValueError as e:
-        return jsonify({"ok": False, "error": str(e)}), 400
-    if not any(v for v in precos.values()):
-        return jsonify({"ok": False, "error": "Informe o preço de ao menos um item."}), 400
-    try:
-        prazo_dias = int(body.get("prazo_dias")) if body.get("prazo_dias") not in (None, "") else None
-    except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "Prazo de entrega inválido."}), 400
-    if prazo_dias is not None and not (0 <= prazo_dias <= 365):
-        return jsonify({"ok": False, "error": "Prazo de entrega inválido."}), 400
-    obs = (body.get("obs") or "").strip()[:500] or None
-    store.cotacao_salvar_precos(forn["id"], precos, prazo_dias, obs, origem="fornecedor")
-    return jsonify({"ok": True})
+    resp, status = receber_proposta(cot, forn, request.get_json(silent=True), "fornecedor")
+    return jsonify(resp), status

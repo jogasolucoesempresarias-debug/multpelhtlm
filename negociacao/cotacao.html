@@ -9,44 +9,64 @@
 <meta name="referrer" content="no-referrer">
 <title>Cotação de preços</title>
 <!--
-  Página PÚBLICA da cotação (o fornecedor abre pelo link, sem login). Autocontida de propósito:
-  CSS e JS inline, nada do painel — quem abre é de fora e no celular. Mostra só o que o fornecedor
-  precisa para cotar (o que é e quanto); quem decide o que vem é o servidor (negociacao/publico.py).
+  Tela de PROPOSTA da cotação. Abre pelo link público (sem login) e, depois, dentro do Portal do
+  Fornecedor — a mesma tela (o portal define window.COT_BASE). Autocontida de propósito: CSS e JS
+  inline, nada do painel — quem abre é de fora e no celular. Mostra só o que o fornecedor precisa para
+  cotar; quem decide o que vale é o servidor (negociacao/publico.py + core.validar_proposta).
+  O vendedor digita COMO VENDE (caixa de 12 a R$ 54,00); a conversão para unidade é do sistema.
 -->
 <style>
   :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb;
-          --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; }
+          --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; --alerta:#8a5300; --alerta-fundo:#fff4e0; }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
   body { background: var(--bg); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         padding: 0 0 calc(96px + env(safe-area-inset-bottom)); }
+         padding: 0 0 calc(100px + env(safe-area-inset-bottom)); }
   header { background: var(--card); border-bottom: 1px solid var(--linha); padding: 18px 18px 14px; }
   .empresa { font-size: .8rem; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
   h1 { font-size: 1.25rem; margin: 4px 0 6px; }
+  h2 { font-size: 1rem; margin: 18px 0 8px; }
   .meta { font-size: .9rem; color: var(--suave); }
   main { max-width: 720px; margin: 0 auto; padding: 14px; }
   .aviso { border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; font-size: .92rem; }
   .aviso.ok { background: var(--ok-fundo); color: var(--ok); }
   .aviso.erro { background: var(--erro-fundo); color: var(--erro); }
+  .aviso.info { background: #e8f1fb; color: #0b4a8a; }
   .item { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; margin-bottom: 10px; }
+  .item.nao { opacity: .6; }
+  .item .topo { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
   .item .nome { font-weight: 600; }
   .item .qt { color: var(--suave); font-size: .88rem; margin: 2px 0 10px; }
-  .preco { display: flex; align-items: center; gap: 10px; }
-  .preco label { font-size: .85rem; color: var(--suave); white-space: nowrap; }
-  .preco input { flex: 1; min-width: 0; font-size: 1.1rem; padding: 11px 12px; border: 1px solid #c8cdd5; border-radius: 10px; text-align: right; }
-  .preco input:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
-  .conta { font-size: .82rem; color: var(--suave); margin-top: 6px; min-height: 1.1em; }
-  .extra { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; margin-top: 6px; }
-  .extra label { display: block; font-size: .85rem; color: var(--suave); margin: 0 0 4px; }
-  .extra input, .extra textarea { width: 100%; font: inherit; padding: 10px 12px; border: 1px solid #c8cdd5; border-radius: 10px; margin-bottom: 12px; }
+  .nao-atende { display: inline-flex; gap: 6px; align-items: center; font-size: .85rem; color: var(--suave); white-space: nowrap; cursor: pointer; }
+  .nao-atende input { width: 18px; height: 18px; }
+  .grade { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 8px; }
+  .campo label { display: block; font-size: .78rem; color: var(--suave); margin-bottom: 3px; }
+  .campo input, .campo select { width: 100%; font: inherit; font-size: 1rem; padding: 10px 10px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); }
+  .campo input { text-align: right; }
+  .campo input:focus, .campo select:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
+  .outra { margin-top: 8px; display: none; }
+  .outra.on { display: block; }
+  .conta { font-size: .84rem; color: var(--suave); margin-top: 8px; min-height: 1.1em; }
+  .conta.ruim { color: var(--alerta); background: var(--alerta-fundo); border-radius: 8px; padding: 6px 8px; }
+  .extra { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 14px; }
+  .extra .linha2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .extra label.t { display: block; font-size: .85rem; color: var(--suave); margin: 0 0 4px; }
+  .extra input[type=text], .extra input[type=date], .extra input[inputmode], .extra textarea {
+    width: 100%; font: inherit; padding: 10px 12px; border: 1px solid #c8cdd5; border-radius: 10px; margin-bottom: 12px; background: #fff; color: var(--texto); }
+  .op { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .op label { display: inline-flex; align-items: center; gap: 6px; padding: 9px 12px; border: 1px solid #c8cdd5; border-radius: 10px; cursor: pointer; font-size: .92rem; }
+  .op input { width: 16px; height: 16px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: -6px 0 12px; }
+  .chips button { padding: 6px 10px; font-size: .82rem; background: #eef2f7; color: var(--texto); font-weight: 500; }
   footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--linha);
            padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   footer .dentro { max-width: 720px; margin: 0 auto; display: flex; gap: 12px; align-items: center; }
   footer .total { flex: 1; font-size: .9rem; color: var(--suave); }
   footer .total b { color: var(--texto); font-size: 1.05rem; }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; }
   .vazio { text-align: center; color: var(--suave); padding: 40px 10px; }
+  @media (max-width: 480px) { .grade { grid-template-columns: 1fr 1fr; } .grade .campo:first-child { grid-column: 1 / -1; } .extra .linha2 { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -58,92 +78,169 @@
 <main>
   <div id="aviso"></div>
   <div id="itens"><div class="vazio">Carregando…</div></div>
-  <div class="extra" id="extra" hidden>
-    <label for="prazo">Prazo de entrega (dias corridos)</label>
-    <input id="prazo" type="number" inputmode="numeric" min="0" max="365" placeholder="ex.: 7">
-    <label for="obs">Observação (condição de pagamento, validade do preço…)</label>
-    <textarea id="obs" rows="2" maxlength="500"></textarea>
+  <div id="cond" hidden>
+    <h2>Condições da proposta</h2>
+    <div class="extra">
+      <label class="t">Frete</label>
+      <div class="op"><label><input type="radio" name="frete" value="sem" id="f-sem"> Sem frete</label>
+        <label><input type="radio" name="frete" value="valor" id="f-valor"> Frete por pedido</label></div>
+      <input type="text" inputmode="decimal" id="frete" placeholder="valor do frete (R$)" hidden>
+      <label class="t" for="pgto">Condição de pagamento</label>
+      <input type="text" id="pgto" maxlength="120" placeholder="ex.: 28 dias">
+      <div class="chips"><button type="button" data-pg="À vista">À vista</button><button type="button" data-pg="28 dias">28 dias</button>
+        <button type="button" data-pg="30/60 dias">30/60</button><button type="button" data-pg="30/60/90 dias">30/60/90</button></div>
+      <div class="linha2">
+        <div><label class="t" for="prazo">Prazo de entrega (dias corridos)</label><input id="prazo" type="text" inputmode="numeric" placeholder="ex.: 3"></div>
+        <div><label class="t" for="validade">Proposta válida até</label><input id="validade" type="date"></div>
+      </div>
+      <label class="t" for="obs">Observação (opcional)</label>
+      <textarea id="obs" rows="2" maxlength="500"></textarea>
+    </div>
   </div>
 </main>
 <footer id="rodape" hidden>
   <div class="dentro">
-    <div class="total">Total cotado<br><b id="total">R$ 0,00</b></div>
-    <button id="enviar">Enviar preços</button>
+    <div class="total">Total da proposta<br><b id="total">R$ 0,00</b></div>
+    <button id="enviar">Enviar proposta</button>
   </div>
 </footer>
 <script>
 'use strict';
 (function () {
   const token = location.pathname.split('/').filter(Boolean)[1] || '';
-  const base = '/cotacao/' + encodeURIComponent(token);
+  const base = window.COT_BASE || ('/cotacao/' + encodeURIComponent(token));
   const $ = s => document.querySelector(s);
   const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const brl = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const num = v => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
   const dataBR = s => { if (!s) return ''; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
-  const lerPreco = t => { t = (t || '').trim(); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); const v = Number(t); return isFinite(v) && v > 0 ? v : NaN; };
+  const quando = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }); };
+  const lerNum = t => { t = String(t || '').trim().replace(/[R$\s]/g, ''); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); const v = Number(t); return isFinite(v) ? v : NaN; };
+  const virg = v => v == null ? '' : String(Math.round(v * 10000) / 10000).replace('.', ',');
   let D = null;
 
   function aviso(tipo, texto) { $('#aviso').innerHTML = texto ? `<div class="aviso ${tipo}">${texto}</div>` : ''; }
+  const encerra = () => D.encerra_em ? quando(D.encerra_em) : dataBR(D.prazo);
 
+  // embalagem escolhida de um item (unidades por embalagem)
+  function embDe(it) {
+    const sel = $('#e' + it.id).value;
+    if (sel === 'outra') { const v = lerNum($('#eo' + it.id).value); return v > 0 ? v : NaN; }
+    return Number(sel);
+  }
+
+  function contaItem(it) {
+    const el = $('#c' + it.id), card = $('#i' + it.id);
+    el.className = 'conta';
+    if ($('#n' + it.id).checked) { card.classList.add('nao'); el.textContent = 'Não atende este item.'; return 0; }
+    card.classList.remove('nao');
+    const emb = embDe(it), preco = lerNum($('#p' + it.id).value), disp = lerNum($('#d' + it.id).value);
+    if (preco == null) { el.textContent = ''; return 0; }
+    if (Number.isNaN(preco) || !(preco > 0)) { el.textContent = 'Preço inválido'; el.className = 'conta ruim'; return 0; }
+    if (!(emb >= 1) || emb !== Math.floor(emb)) { el.textContent = 'Embalagem: quantas unidades vêm em cada uma (número inteiro)'; el.className = 'conta ruim'; return 0; }
+    const n = Math.ceil(it.qt_un / emb - 1e-9), efet = n * emb, total = n * preco;
+    const nome = emb === 1 ? (n === 1 ? 'unidade' : 'unidades') : (n === 1 ? 'embalagem' : 'embalagens');
+    let txt = `${num(n)} ${nome}${emb > 1 ? ' de ' + num(emb) : ''} = ${num(efet)} un · ${brl(total)} · ${brl(preco / emb)} por unidade`;
+    if (efet > it.qt_un) txt += ` · ${num(efet - it.qt_un)} a mais pela embalagem`;
+    el.textContent = txt;
+    if (disp != null && !Number.isNaN(disp) && disp < n) {
+      el.textContent += ` — ⚠️ disponível ${num(disp)} de ${num(n)}: sem a quantidade inteira, a oferta não concorre neste item.`;
+      el.className = 'conta ruim';
+    }
+    return total;
+  }
   function totais() {
-    let t = 0;
-    D.itens.forEach(it => {
-      const v = lerPreco($('#p' + it.id).value), cx = Number(it.qtunitcx) > 1 ? Number(it.qtunitcx) : null;
-      $('#c' + it.id).textContent = v > 0 ? `${brl(v * it.qt_un)} no total${cx ? ' · ' + brl(v * cx) + ' por caixa' : ''}` : (Number.isNaN(v) ? 'Preço inválido' : '');
-      if (v > 0) t += v * it.qt_un;
-    });
-    $('#total').textContent = brl(t);
+    let t = 0; D.itens.forEach(it => { t += contaItem(it); });
+    const fr = $('#f-valor').checked ? lerNum($('#frete').value) : 0;
+    $('#total').textContent = brl(t + (fr > 0 ? fr : 0)) + (fr > 0 ? ' com frete' : '');
   }
 
   async function carregar() {
     let r;
-    try { r = await fetch(base + '/dados', { cache: 'no-store' }); } catch (e) { $('#meta').textContent = 'Sem conexão. Tente de novo.'; return; }
+    try { r = await fetch(base + '/dados', { cache: 'no-store', credentials: 'same-origin' }); } catch (e) { $('#meta').textContent = 'Sem conexão. Tente de novo.'; return; }
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j.ok) { $('#meta').textContent = j.error || 'Link inválido.'; $('#itens').innerHTML = ''; return; }
     D = j;
     $('#empresa').textContent = j.empresa;
     $('#titulo').textContent = j.titulo;
-    $('#meta').innerHTML = `Para <b>${esc(j.fornecedor || '')}</b> · responda até <b>${dataBR(j.prazo)}</b>${j.comprador ? ' · comprador ' + esc(j.comprador) : ''}`;
-    if (j.obs_cotacao) aviso('', esc(j.obs_cotacao));
-    $('#itens').innerHTML = j.itens.map(it => {
-      const cx = Number(it.qtunitcx) > 1 ? Number(it.qtunitcx) : null;
-      return `<div class="item"><div class="nome">${esc(it.descricao)}</div>
-        <div class="qt">${num(it.qt_un)} unidades${cx ? ` · ${num(it.qt_un / cx)} caixas de ${num(cx)}` : ''}</div>
-        <div class="preco"><label for="p${it.id}">Preço por unidade (R$)</label>
-          <input id="p${it.id}" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${it.preco_un ? String(it.preco_un).replace('.', ',') : ''}" ${j.aceita ? '' : 'disabled'}></div>
+    $('#meta').innerHTML = `Para <b>${esc(j.fornecedor || '')}</b> · encerra em <b>${esc(encerra())}</b>`
+      + (j.entrega ? ` · entrega em <b>${esc(j.entrega)}</b>` : '') + (j.prazo_max_dias != null ? ` · entrega em até <b>${j.prazo_max_dias} dias</b>` : '')
+      + (j.comprador ? ` · comprador ${esc(j.comprador)}` : '');
+    if (j.obs_cotacao) aviso('info', esc(j.obs_cotacao));
+    const dis = j.aceita ? '' : 'disabled';
+    $('#itens').innerHTML = `<div class="aviso info">Informe o preço <b>como você vende</b> (por unidade ou pela embalagem) e quanto tem disponível. Sem a quantidade inteira, a oferta não concorre naquele item.</div>` + j.itens.map(it => {
+      const cx = Number(it.qtunitcx) > 1 ? Number(it.qtunitcx) : null, of = it.oferta || {};
+      const embAtual = of.emb_qt || cx || 1;
+      const outra = embAtual !== 1 && embAtual !== cx;
+      const nPadrao = Math.ceil(it.qt_un / embAtual - 1e-9);
+      return `<div class="item" id="i${it.id}"><div class="topo"><div><div class="nome">${esc(it.descricao)}</div>
+          <div class="qt">Pedido: <b>${num(it.qt_un)} unidades</b>${cx ? ` (${num(it.qt_un / cx)} caixas de ${num(cx)})` : ''}</div></div>
+          <label class="nao-atende"><input type="checkbox" id="n${it.id}" ${of.nao_atende ? 'checked' : ''} ${dis}> não atende</label></div>
+        <div class="grade">
+          <div class="campo"><label for="e${it.id}">Vendo por</label><select id="e${it.id}" ${dis}>
+            <option value="1" ${embAtual === 1 ? 'selected' : ''}>unidade</option>
+            ${cx ? `<option value="${cx}" ${embAtual === cx ? 'selected' : ''}>caixa com ${num(cx)}</option>` : ''}
+            <option value="outra" ${outra ? 'selected' : ''}>outra embalagem…</option></select>
+            <div class="outra ${outra ? 'on' : ''}" id="eob${it.id}"><input id="eo${it.id}" inputmode="numeric" placeholder="unidades por embalagem" value="${outra ? num(embAtual) : ''}" ${dis}></div></div>
+          <div class="campo"><label for="p${it.id}">Preço (R$)</label><input id="p${it.id}" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${virg(of.preco_emb)}" ${dis}></div>
+          <div class="campo"><label for="d${it.id}">Disponível</label><input id="d${it.id}" inputmode="numeric" autocomplete="off" value="${of.disponivel_emb != null ? num(of.disponivel_emb) : nPadrao}" ${dis}></div>
+        </div>
         <div class="conta" id="c${it.id}"></div></div>`;
     }).join('');
-    $('#prazo').value = j.prazo_dias ?? ''; $('#obs').value = j.obs || '';
-    $('#extra').hidden = false; $('#rodape').hidden = false;
+    // condições: o que ele já mandou, ou o padrão da ficha do fornecedor no mercado
+    const semFrete = j.sem_frete === true || (j.frete === 0 && j.respondido_em);
+    $('#f-sem').checked = semFrete; $('#f-valor').checked = !semFrete && j.frete != null;
+    $('#frete').hidden = !$('#f-valor').checked; $('#frete').value = j.frete && !semFrete ? virg(j.frete) : '';
+    $('#pgto').value = j.condicao_pgto || ''; $('#prazo').value = j.prazo_dias ?? ''; $('#obs').value = j.obs || '';
+    $('#validade').value = j.validade || ''; $('#validade').min = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    $('#cond').hidden = false; $('#rodape').hidden = false;
     if (!j.aceita) {
-      $('#prazo').disabled = $('#obs').disabled = $('#enviar').disabled = true;
-      aviso('erro', 'Esta cotação está encerrada. Os preços abaixo são os que você enviou.');
+      document.querySelectorAll('#cond input, #cond textarea, #cond button').forEach(x => { x.disabled = true; });
+      $('#enviar').disabled = true;
+      aviso('erro', 'Esta cotação está encerrada. Abaixo está a proposta que você enviou.');
     } else if (j.respondido_em) {
-      aviso('ok', `Recebemos seus preços. Você pode corrigir até ${dataBR(j.prazo)}.`);
+      aviso('ok', `Recebemos sua proposta (versão ${j.versao}) em ${esc(quando(j.respondido_em))}. Você pode corrigir até ${esc(encerra())}.`);
     }
-    document.querySelectorAll('.preco input').forEach(i => i.addEventListener('input', totais));
+    j.itens.forEach(it => {
+      ['p', 'd', 'eo'].forEach(k => $('#' + k + it.id).addEventListener('input', totais));
+      $('#n' + it.id).addEventListener('change', totais);
+      $('#e' + it.id).addEventListener('change', () => {
+        const outra = $('#e' + it.id).value === 'outra';
+        $('#eob' + it.id).classList.toggle('on', outra);
+        if (!outra) $('#d' + it.id).value = Math.ceil(it.qt_un / Number($('#e' + it.id).value) - 1e-9);
+        totais();
+      });
+    });
+    document.querySelectorAll('input[name=frete]').forEach(r2 => r2.addEventListener('change', () => { $('#frete').hidden = !$('#f-valor').checked; if (!$('#frete').hidden) $('#frete').focus(); totais(); }));
+    $('#frete').addEventListener('input', totais);
+    document.querySelectorAll('[data-pg]').forEach(b => b.addEventListener('click', () => { $('#pgto').value = b.dataset.pg; }));
     totais();
   }
 
   $('#enviar').addEventListener('click', async () => {
-    const precos = [];
+    const itens = [];
     for (const it of D.itens) {
-      const v = lerPreco($('#p' + it.id).value);
-      if (Number.isNaN(v)) { aviso('erro', 'Confira o preço de ' + esc(it.descricao) + '.'); $('#p' + it.id).focus(); return; }
-      precos.push({ item_id: it.id, preco_un: v });
+      if ($('#n' + it.id).checked) { itens.push({ item_id: it.id, nao_atende: true }); continue; }
+      const preco = lerNum($('#p' + it.id).value), emb = embDe(it), disp = lerNum($('#d' + it.id).value);
+      if (preco == null) { itens.push({ item_id: it.id, preco_emb: null }); continue; }
+      if (Number.isNaN(preco) || !(preco > 0) || !(emb >= 1) || (disp != null && Number.isNaN(disp))) {
+        aviso('erro', 'Confira ' + esc(it.descricao) + '.'); $('#p' + it.id).focus(); scrollTo({ top: 0, behavior: 'smooth' }); return;
+      }
+      itens.push({ item_id: it.id, emb_qt: emb, preco_emb: preco, disponivel_emb: disp });
     }
-    if (!precos.some(p => p.preco_un)) { aviso('erro', 'Informe o preço de ao menos um item.'); return; }
+    if (!itens.some(x => x.nao_atende || x.preco_emb)) { aviso('erro', 'Informe o preço de ao menos um item (ou marque "não atende").'); scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    if (!$('#f-sem').checked && !$('#f-valor').checked) { aviso('erro', 'Informe o frete: "sem frete" ou o valor por pedido.'); $('#cond').scrollIntoView({ behavior: 'smooth' }); return; }
+    const corpo = { itens, sem_frete: $('#f-sem').checked, frete: $('#f-valor').checked ? $('#frete').value : null,
+      condicao_pgto: $('#pgto').value, prazo_dias: $('#prazo').value, validade: $('#validade').value || null, obs: $('#obs').value };
     const b = $('#enviar'); b.disabled = true; b.textContent = 'Enviando…';
     try {
-      const r = await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ precos, prazo_dias: $('#prazo').value, obs: $('#obs').value }) });
+      const r = await fetch(base, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.error || 'Não foi possível enviar.');
-      aviso('ok', `Preços enviados. Obrigado! Você pode corrigir até ${dataBR(D.prazo)}.`);
+      aviso('ok', `Proposta enviada (versão ${j.versao}). Obrigado! Você pode corrigir até ${esc(encerra())}.`);
       scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (e) { aviso('erro', esc(e.message)); }
-    b.disabled = false; b.textContent = 'Enviar preços';
+    } catch (e) { aviso('erro', esc(e.message)); scrollTo({ top: 0, behavior: 'smooth' }); }
+    b.disabled = false; b.textContent = 'Enviar proposta';
   });
 
   carregar();

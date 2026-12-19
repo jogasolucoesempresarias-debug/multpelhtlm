@@ -36,6 +36,9 @@ def erp(monkeypatch):
     store.garantir()
     yield R
     with store._conn() as c, c.cursor() as cur:
+        cur.execute("""DELETE FROM neg_cotacao_envio WHERE cot_forn_id IN (SELECT f.id FROM neg_cotacao_forn f
+                         JOIN neg_cotacao c ON c.id = f.cotacao_id WHERE c.titulo LIKE 'TESTE COT%%')""")
+        cur.execute("DELETE FROM neg_fornecedor WHERE codfornec IN (%s, %s)", (FORN_A, FORN_B))
         cur.execute("""DELETE FROM neg_cotacao_preco WHERE cot_forn_id IN (SELECT f.id FROM neg_cotacao_forn f
                          JOIN neg_cotacao c ON c.id = f.cotacao_id WHERE c.titulo LIKE 'TESTE COT%%')""")
         cur.execute("DELETE FROM neg_cotacao_forn WHERE cotacao_id IN (SELECT id FROM neg_cotacao WHERE titulo LIKE 'TESTE COT%%')")
@@ -65,7 +68,8 @@ def _criar(client, prazo=None):
     r = client.post("/negociacao/api/cotacoes", json={
         "titulo": "TESTE COT semana", "prazo": (prazo or date.today() + timedelta(days=2)).isoformat(),
         "itens": [{"codprod": PROD1, "qt_un": 60}, {"codprod": PROD2, "qt_un": 100}],
-        "fornecedores": [FORN_A, FORN_B]})
+        # cotação 2.0: o pedido mínimo de cada convidado é obrigatório (0 = sem mínimo)
+        "fornecedores": [{"codfornec": FORN_A, "pedido_minimo": 0}, {"codfornec": FORN_B, "pedido_minimo": 0}]})
     assert r.status_code == 200, r.get_json()
     j = r.get_json()
     tokens = {l["codfornec"]: l["url"].rsplit("/", 1)[1] for l in j["links"]}
@@ -163,11 +167,14 @@ def test_encerrada_ou_vencida_nao_aceita_preco(client, erp, entrar):
     item = client.get(f"/cotacao/{tokens[FORN_A]}/dados").get_json()["itens"][0]["id"]
     from negociacao import store
     with store._conn() as c, c.cursor() as cur:
-        cur.execute("UPDATE neg_cotacao SET prazo = %s WHERE id = %s", (date.today() - timedelta(days=1), cid))
+        # cotação 2.0 encerra em data E hora: passou do encerramento (1 minuto atrás)
+        cur.execute("UPDATE neg_cotacao SET prazo = %s, encerra_em = now() - interval '1 minute' WHERE id = %s",
+                    (date.today() - timedelta(days=1), cid))
     assert client.get(f"/cotacao/{tokens[FORN_A]}/dados").get_json()["aceita"] is False
     assert client.post(f"/cotacao/{tokens[FORN_A]}", json={"precos": [{"item_id": item, "preco_un": 5}]}).status_code == 410
     with store._conn() as c, c.cursor() as cur:
-        cur.execute("UPDATE neg_cotacao SET prazo = %s WHERE id = %s", (date.today() + timedelta(days=3), cid))
+        cur.execute("UPDATE neg_cotacao SET prazo = %s, encerra_em = now() + interval '3 days' WHERE id = %s",
+                    (date.today() + timedelta(days=3), cid))
     client.post(f"/negociacao/api/cotacoes/{cid}/encerrar")
     assert client.post(f"/cotacao/{tokens[FORN_A]}", json={"precos": [{"item_id": item, "preco_un": 5}]}).status_code == 410
 

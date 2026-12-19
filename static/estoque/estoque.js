@@ -1449,7 +1449,7 @@ function renderReposicao(P){
       return `<div class="panel forn-grp${op?' on':''}">
         <h3 class="forn-hd" data-forngrp="${gr.cod}" style="cursor:pointer" title="${op?'Fechar':'Abrir'} os itens deste fornecedor">
           <span><span class="muted" style="display:inline-block;width:1em">${op?'▾':'▸'}</span>${esc(gr.forn)} <small class="muted">· ${gr.cod} · ${gr.itens.length} itens${gr.zerados?` · <b style="color:${C.red}">${int(gr.zerados)} zerado${gr.zerados>1?'s':''}</b>`:''}${gr.cub>0?` · ${dec(gr.cub,2)} m³`:''}${gr.peso>0?` · ${dec(gr.peso,1)} kg`:''}${gr.semMed?` <span title="${gr.semMed} item(ns) sem cadastro confiável de peso/volume no Winthor — os totais acima estão incompletos" style="color:${C.orange}">⚠</span>`:''} · ${leadCell(gr.cod)}</small></span>
-          <span>${gr.valorNF>gr.valor+0.005?`${money(gr.valorNF)} <small class="muted">previsto c/ impostos · merc. ${money(gr.valor)}</small>`:money(gr.valor)}${notaIncerteza(gr.valorNF,gr.incerto)} <button class="btn sm primary rowact" data-fornped="${gr.cod}">Gerar pedido</button></span></h3>
+          <span>${gr.valorNF>gr.valor+0.005?`${money(gr.valorNF)} <small class="muted">previsto c/ impostos · merc. ${money(gr.valor)}</small>`:money(gr.valor)}${notaIncerteza(gr.valorNF,gr.incerto)} <button class="btn sm primary rowact" data-fornped="${gr.cod}">Gerar pedido</button>${typeof window.ABAST_COTAR==='function'?` <button class="btn sm rowact" data-forncot="${gr.cod}" title="Mandar estes itens para cotação com atacadistas e distribuidores">Cotar</button>`:''}</span></h3>
         ${corpo}
       </div>`;}).join('')+
     (suspensos.length?`<div class="panel" style="border-color:var(--orange)">
@@ -1462,6 +1462,8 @@ function renderReposicao(P){
   // "Gerar pedido" vive DENTRO do cabeçalho que abre/fecha: sem o stopPropagation o clique no botão
   // também alternaria o grupo, e o comprador voltaria do modal com a lista aberta/fechada sozinha.
   el.querySelectorAll('[data-fornped]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); const gr=grupos.find(x=>String(x.cod)===b.dataset.fornped); modalPedidoFornecedor(gr); });
+  // "Cotar" (módulo Negociação ligado): os mesmos itens/sugestões do "Gerar pedido" vão para a cotação
+  el.querySelectorAll('[data-forncot]').forEach(b=>b.onclick=e=>{ e.stopPropagation(); const gr=grupos.find(x=>String(x.cod)===b.dataset.forncot); window.ABAST_COTAR({forn:gr.forn, cod:gr.cod, itens:gr.itens.map(p=>_prodItem(p))}); });
   el.querySelectorAll('.forn-hd').forEach(h=>h.onclick=e=>{
     if(e.target.closest('.rowact')) return;
     const cod=+h.dataset.forngrp;

@@ -235,7 +235,8 @@ def conflitos(neg_id, itens, deptos_por_prod, abertas):
 
 
 # ═════════════════════════ painel do gestor (fase 2) ═════════════════════════
-from datetime import date, timedelta  # noqa: E402
+import math  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
 
 DIAS_LIBERADA_PARADA = 3
 
@@ -364,12 +365,162 @@ def resultado(negs, ini, fim):
 PRECO_MAX = 1_000_000.0      # por unidade: acima disso é erro de digitação, não preço
 
 
-def cotacao_aceita_resposta(cot, forn, hoje):
-    """O link ainda recebe preço? Aberta, dentro do prazo (o dia do prazo inteiro vale) e não revogado."""
-    if not cot or not forn or forn.get("revogado_em"):
+def cotacao_aceita_resposta(cot, forn, agora):
+    """O link ainda recebe proposta? Aberta, não revogado e antes do ENCERRAMENTO.
+
+    Cotação 2.0 encerra em data E hora (`encerra_em`, com fuso): a checagem é pela hora do servidor a
+    cada envio — não depende de tarefa agendada. Cotação antiga (só `prazo`, uma data) vale o dia inteiro.
+    `agora` pode ser datetime (com fuso) ou date (chamada antiga)."""
+    if not cot or not forn or forn.get("revogado_em") or cot.get("status") != "aberta":
         return False
+    enc = cot.get("encerra_em")
+    if enc and isinstance(agora, datetime):
+        enc = datetime.fromisoformat(enc) if isinstance(enc, str) else enc
+        return agora < enc
     prazo = _dia(cot.get("prazo"))
-    return cot.get("status") == "aberta" and prazo is not None and hoje <= prazo
+    hoje = agora.date() if isinstance(agora, datetime) else agora
+    return prazo is not None and hoje <= prazo
+
+
+# ───────────── cotação 2.0: embalagem, quantidade integral e proposta completa ─────────────
+# Regra (PLANO-COTACOES §4.4): a quantidade é arredondada PARA CIMA até a embalagem fechada do
+# fornecedor — como a sugestão de compra do Gestão de Estoque faz com a caixa (`ceil`) e como os
+# ERPs grandes fazem (o fornecedor completa a embalagem). Nunca para baixo: seria menos que a
+# quantidade integral. A sobra pela embalagem tem teto; acima dele, a oferta não concorre.
+TETO_SOBRA_PCT = 10
+QTD_MAX = 10_000_000.0
+# Hora de Brasília com fuso FIXO −03:00 (sem horário de verão desde 2019; o contêiner pode não ter a
+# base de fusos). O servidor roda em UTC: o encerramento é gravado com fuso.
+from datetime import timezone as _tz  # noqa: E402
+BRT = _tz(timedelta(hours=-3), "BRT")
+
+
+def agora_brt():
+    return datetime.now(BRT)
+
+
+def encerramento(texto, hoje_brt=None):
+    """"2026-12-20T15:00" (hora de Brasília, do formulário) → datetime com fuso, ou None."""
+    try:
+        d = datetime.fromisoformat(str(texto)[:16])
+    except (TypeError, ValueError):
+        return None
+    return d.replace(tzinfo=BRT) if d.tzinfo is None else d.astimezone(BRT)
+
+
+def _num_br(v):
+    """"1.234,56" / "1234.56" / 1234.56 → float. ValueError se não for número."""
+    if isinstance(v, (int, float)):
+        x = float(v)
+    else:
+        t = str(v).strip().replace("R$", "").replace(" ", "")
+        if "," in t:
+            t = t.replace(".", "").replace(",", ".")
+        x = float(t)
+    if x != x:
+        raise ValueError("número inválido")
+    return x
+
+
+def validar_proposta(entrada, item_ids, hoje):
+    """Proposta que chega do FORNECEDOR (portal ou link) ou digitada pelo comprador →
+    ({item_id: oferta | None}, cabeçalho). Recusa item que não é da cotação e valor que não é número.
+
+    Oferta: {nao_atende} ou {emb_qt, preco_emb, disponivel_emb, preco_un}. None = não cotou o item.
+    Aceita o formato ANTIGO (`precos: [{item_id, preco_un}]`, da fase 3): embalagem 1 e disponível não
+    informado (tratado como "atende a quantidade")."""
+    if not isinstance(entrada, dict):
+        raise ValueError("Envio inválido.")
+    validos = set(item_ids)
+    linhas = entrada.get("itens")
+    legado = linhas is None
+    if legado:
+        linhas = entrada.get("precos")
+    if not isinstance(linhas, list) or len(linhas) > max(len(validos), 1) * 2:
+        raise ValueError("Envio inválido.")              # lista gigante não é cotação: é abuso
+    itens = {}
+    for e in linhas:
+        try:
+            iid = int(e.get("item_id"))
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("Item inválido.")
+        if iid not in validos:
+            raise ValueError("Item inválido.")
+        if not legado and e.get("nao_atende"):
+            itens[iid] = {"nao_atende": True}
+            continue
+        bruto = e.get("preco_un") if legado else e.get("preco_emb")
+        if bruto in (None, ""):
+            itens[iid] = None
+            continue
+        try:
+            emb = 1.0 if legado else _num_br(e.get("emb_qt") or 1)
+            preco = _num_br(bruto)
+            disp = None if legado or e.get("disponivel_emb") in (None, "") else _num_br(e.get("disponivel_emb"))
+        except (TypeError, ValueError):
+            raise ValueError("Confira os números (preço, embalagem, quantidade disponível).")
+        if not (1 <= emb <= 100_000) or emb != int(emb):
+            raise ValueError("Embalagem inválida: quantas unidades vêm em cada embalagem (número inteiro).")
+        if not (0 < preco <= PRECO_MAX * emb):
+            raise ValueError("Preço inválido.")
+        if disp is not None and not (0 <= disp <= QTD_MAX):
+            raise ValueError("Quantidade disponível inválida.")
+        itens[iid] = {"nao_atende": False, "emb_qt": int(emb), "preco_emb": round(preco, 4),
+                      "disponivel_emb": disp, "preco_un": round(preco / emb, 6)}
+    cab = {"obs": (str(entrada.get("obs") or "").strip()[:500] or None)}
+    pz = entrada.get("prazo_dias")
+    try:
+        cab["prazo_dias"] = None if pz in (None, "") else int(_num_br(pz))
+    except (TypeError, ValueError):
+        raise ValueError("Prazo de entrega inválido.")
+    if cab["prazo_dias"] is not None and not (0 <= cab["prazo_dias"] <= 365):
+        raise ValueError("Prazo de entrega inválido.")
+    if not legado:
+        cab["sem_frete"] = bool(entrada.get("sem_frete"))
+        fr = entrada.get("frete")
+        try:
+            cab["frete"] = 0.0 if cab["sem_frete"] else (None if fr in (None, "") else round(_num_br(fr), 2))
+        except (TypeError, ValueError):
+            raise ValueError("Frete inválido.")
+        if cab["frete"] is not None and not (0 <= cab["frete"] <= 1_000_000):
+            raise ValueError("Frete inválido.")
+        cab["condicao_pgto"] = str(entrada.get("condicao_pgto") or "").strip()[:120] or None
+        val = _dia(entrada.get("validade")) if entrada.get("validade") else None
+        if entrada.get("validade") and not val:
+            raise ValueError("Validade inválida.")
+        if val and (val < hoje or val > hoje + timedelta(days=365)):
+            raise ValueError("Validade: de hoje até um ano.")
+        cab["validade"] = val
+    return itens, cab
+
+
+def oferta_item(qt_pedida, of, teto_pct=TETO_SOBRA_PCT, prazo_dias=None, prazo_max=None, validade=None, data_ref=None):
+    """Uma oferta de um item, julgada pela regra da quantidade integral.
+
+    → {elegivel, motivo, embalagens, qt_efetiva, custo, preco_un, sobra_pct}. O `custo` é o que se PAGA
+    (quantidade efetiva × preço). Motivo sempre escrito para a tela."""
+    if not of or of.get("preco_un") in (None, "") and not of.get("nao_atende"):
+        return {"elegivel": False, "motivo": "não cotou"}
+    if of.get("nao_atende"):
+        return {"elegivel": False, "motivo": "não atende"}
+    qt = float(qt_pedida or 0)
+    emb = int(_f(of.get("emb_qt")) or 1)
+    preco_un = _f(of.get("preco_un"))
+    n = math.ceil(qt / emb - 1e-9) if qt > 0 else 0
+    efetiva = n * emb
+    sobra = (efetiva - qt) / qt * 100 if qt else 0.0
+    out = {"elegivel": True, "motivo": None, "embalagens": n, "emb_qt": emb, "qt_efetiva": efetiva,
+           "custo": round(efetiva * preco_un, 2), "preco_un": preco_un, "sobra_pct": round(sobra, 1)}
+    disp = of.get("disponivel_emb")
+    if sobra > float(teto_pct) + 1e-9:
+        out.update(elegivel=False, motivo=f"embalagem de {emb} obriga a comprar {efetiva:g} ({sobra:.0f}% a mais)")
+    elif disp not in (None, "") and _f(disp) * emb < efetiva - 1e-9:
+        out.update(elegivel=False, motivo=f"só tem {_f(disp) * emb:g} de {efetiva:g}")
+    elif prazo_max is not None and prazo_dias is not None and int(prazo_dias) > int(prazo_max):
+        out.update(elegivel=False, motivo=f"entrega em {prazo_dias} dias (máximo {prazo_max})")
+    elif validade and data_ref and _dia(validade) and _dia(validade) < data_ref:
+        out.update(elegivel=False, motivo=f"proposta vencida em {_dia(validade).strftime('%d/%m')}")
+    return out
 
 
 def validar_precos(entrada, item_ids):
@@ -402,39 +553,52 @@ def validar_precos(entrada, item_ids):
     return out
 
 
-def comparativo(itens, fornecedores, precos):
+def comparativo(itens, fornecedores, precos, teto_pct=TETO_SOBRA_PCT, prazo_max=None, data_ref=None):
     """Matriz da cotação.
 
     - por item: preço de cada fornecedor, o MELHOR (menor) e quem;
     - por fornecedor: total dos itens que cotou e se cotou TODOS (só esses entram em "tudo com um só");
     - totais: pelo melhor preço de cada item, o "tudo com" mais barato entre quem cotou tudo, e a
       economia contra a última compra (só nos itens com referência e com preço)."""
+    # cada oferta julgada pela regra da quantidade integral (embalagem, disponível, prazo, validade);
+    # proposta antiga (fase 3) só tem preço por unidade: embalagem 1, disponível não informado
     pf = {}
     for p in precos:
-        pf.setdefault(p["cot_forn_id"], {})[p["item_id"]] = _f(p["preco_un"])
+        pf.setdefault(p["cot_forn_id"], {})[p["item_id"]] = p
+    forn_por_id = {f["id"]: f for f in fornecedores}
+    det = {}
+    for it in itens:
+        for f in fornecedores:
+            of = pf.get(f["id"], {}).get(it["id"])
+            det[(f["id"], it["id"])] = oferta_item(it.get("qt_un"), of, teto_pct, f.get("prazo_dias"), prazo_max,
+                                                    f.get("validade"), data_ref)
     linhas, melhor_total, ref_total, custo_com_ref = [], 0.0, 0.0, 0.0
     for it in itens:
         q = _f(it.get("qt_un"))
-        ofertas = {f["id"]: pf.get(f["id"], {}).get(it["id"]) for f in fornecedores}
-        validas = {k: v for k, v in ofertas.items() if v}
-        melhor_id = min(validas, key=validas.get) if validas else None
-        melhor = validas.get(melhor_id)
-        if melhor:
-            melhor_total += q * melhor
+        detalhe = {f["id"]: det[(f["id"], it["id"])] for f in fornecedores}
+        ofertas = {fid: (d.get("preco_un") if d.get("preco_un") else None) for fid, d in detalhe.items()}
+        validas = {fid: d for fid, d in detalhe.items() if d["elegivel"]}
+        melhor_id = min(validas, key=lambda k: (validas[k]["custo"], validas[k]["preco_un"])) if validas else None
+        melhor = validas[melhor_id]["preco_un"] if melhor_id else None
+        if melhor_id:
+            melhor_total += validas[melhor_id]["custo"]
             if _f(it.get("custo_ref")) > 0:
-                ref_total += q * _f(it["custo_ref"])
-                custo_com_ref += q * melhor
+                ref_total += validas[melhor_id]["qt_efetiva"] * _f(it["custo_ref"])
+                custo_com_ref += validas[melhor_id]["custo"]
         linhas.append({"item_id": it["id"], "codprod": it["codprod"], "descricao": it.get("descricao"),
                        "qt_un": q, "qtunitcx": it.get("qtunitcx"), "custo_ref": it.get("custo_ref"),
-                       "ofertas": ofertas, "melhor_forn": melhor_id, "melhor": melhor})
+                       "ofertas": ofertas, "detalhe": detalhe, "melhor_forn": melhor_id, "melhor": melhor})
     por_forn = []
     for f in fornecedores:
-        meus = pf.get(f["id"], {})
-        total = sum(_f(it.get("qt_un")) * meus[it["id"]] for it in itens if meus.get(it["id"]))
+        meus = [det[(f["id"], it["id"])] for it in itens]
+        eleg = [d for d in meus if d["elegivel"]]
         por_forn.append({"id": f["id"], "codfornec": f["codfornec"], "fornecedor": f["fornecedor"],
-                         "n_cotados": sum(1 for it in itens if meus.get(it["id"])),
-                         "completo": bool(itens) and all(meus.get(it["id"]) for it in itens),
-                         "total": round(total, 2)})
+                         "n_cotados": len(eleg),
+                         "n_respondidos_itens": sum(1 for d in meus if d.get("motivo") != "não cotou"),
+                         "completo": bool(itens) and len(eleg) == len(itens),
+                         "total": round(sum(d["custo"] for d in eleg), 2),
+                         "frete": forn_por_id[f["id"]].get("frete"), "sem_frete": forn_por_id[f["id"]].get("sem_frete"),
+                         "pedido_minimo": forn_por_id[f["id"]].get("pedido_minimo")})
     completos = [x for x in por_forn if x["completo"]]
     tudo_com = min(completos, key=lambda x: x["total"]) if completos else None
     return {"itens": linhas, "fornecedores": por_forn,
