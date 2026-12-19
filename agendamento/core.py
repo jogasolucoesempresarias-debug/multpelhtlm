@@ -147,30 +147,32 @@ def papel(role, gestor_recebimento):
 # ⚠️ HORA: o servidor de produção roda em UTC. Toda hora é gravada com fuso (TIMESTAMPTZ) e
 # calculada no horário de Brasília. Fuso FIXO −03:00 de propósito: o Brasil não tem horário de
 # verão desde 2019, e o contêiner pode não ter a base de fusos (zoneinfo) instalada.
-from datetime import date, datetime, timedelta, timezone  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
 
 BRT = timezone(timedelta(hours=-3), "BRT")
 
 STATUS = {
-    "agendado": "Agendado", "chegou": "Chegou", "na_doca": "Na doca", "descarregado": "Descarregado",
+    "pendente": "Esperando o comprador", "agendado": "Agendado", "chegou": "Chegou", "na_doca": "Na doca", "descarregado": "Descarregado",
     "liberado": "Liberado", "nao_compareceu": "Não compareceu", "recusado": "Recusado", "cancelado": "Cancelado",
 }
-ATIVOS = ("agendado", "chegou", "na_doca", "descarregado", "nao_compareceu")   # ocupam ou podem ocupar a doca
-OCUPA_DOCA = ("agendado", "chegou", "na_doca", "descarregado", "liberado")     # contam na agenda do dia
+# ⚠️ "pendente" (corte esperando o aceite do comprador) SEGURA a doca: o fornecedor escolheu e coube. Só não
+# está confirmado. Quem filtra situação no banco usa estas tuplas (`store.py`), nunca uma lista à mão.
+ATIVOS = ("pendente", "agendado", "chegou", "na_doca", "descarregado", "nao_compareceu")   # ocupam ou podem ocupar a doca
+OCUPA_DOCA = ("pendente", "agendado", "chegou", "na_doca", "descarregado", "liberado")     # contam na agenda do dia
 MOTIVOS_RECUSA = {"divergencia": "Nota diferente do pedido", "avaria": "Avaria", "fora_horario": "Fora do horário",
                   "sem_agendamento": "Sem agendamento", "outro": "Outro motivo"}
 
 # Ação da portaria → de onde pode sair, para onde vai e qual hora ela grava.
 TRANSICOES = {
-    "chegou":      {"de": ("agendado", "nao_compareceu"), "para": "chegou", "campo": "chegou_em"},
+    "chegou":      {"de": ("agendado", "pendente", "nao_compareceu"), "para": "chegou", "campo": "chegou_em"},
     "doca":        {"de": ("chegou",), "para": "na_doca", "campo": "doca_em"},
     "descarregou": {"de": ("na_doca",), "para": "descarregado", "campo": "descarregou_em"},
     "liberar":     {"de": ("descarregado",), "para": "liberado", "campo": "liberado_em"},
-    "recusar":     {"de": ("agendado", "chegou", "na_doca", "nao_compareceu"), "para": "recusado", "campo": "recusado_em"},
-    "nao_veio":    {"de": ("agendado",), "para": "nao_compareceu", "campo": None},
-    "cancelar":    {"de": ("agendado",), "para": "cancelado", "campo": "cancelado_em"},
+    "recusar":     {"de": ("agendado", "pendente", "chegou", "na_doca", "nao_compareceu"), "para": "recusado", "campo": "recusado_em"},
+    "nao_veio":    {"de": ("agendado", "pendente"), "para": "nao_compareceu", "campo": None},
+    "cancelar":    {"de": ("agendado", "pendente"), "para": "cancelado", "campo": "cancelado_em"},
 }
-PROXIMO = {"agendado": "chegou", "nao_compareceu": "chegou", "chegou": "doca", "na_doca": "descarregou",
+PROXIMO = {"agendado": "chegou", "pendente": "chegou", "nao_compareceu": "chegou", "chegou": "doca", "na_doca": "descarregou",
            "descarregado": "liberar"}
 ROTULO_ACAO = {"chegou": "Chegou", "doca": "Na doca", "descarregou": "Descarregou", "liberar": "Liberar"}
 
@@ -252,7 +254,7 @@ def transicao(status, acao):
 
 def atrasado_demais(ag, agora, tolerancia_min):
     """Agendado que passou da tolerância sem chegar vira "não compareceu" (o motivo é automático)."""
-    return ag["status"] == "agendado" and agora > _dt(ag["inicio"]) + timedelta(minutes=int(tolerancia_min))
+    return ag["status"] in ("agendado", "pendente") and agora > _dt(ag["inicio"]) + timedelta(minutes=int(tolerancia_min))
 
 
 def _min(a, b):
@@ -283,7 +285,7 @@ def resumo(ags, tolerancia_min):
         "no_patio": sum(1 for a in ags if a["status"] == "chegou"),
         "na_doca": sum(1 for a in ags if a["status"] == "na_doca"),
         "descarregados": sum(1 for a in ags if a["status"] in ("descarregado", "liberado")),
-        "aguardando": sum(1 for a in ags if a["status"] == "agendado"),
+        "aguardando": sum(1 for a in ags if a["status"] in ("agendado", "pendente")),
         "nao_compareceu": sum(1 for a in ags if a["status"] == "nao_compareceu"),
         "recusados": sum(1 for a in ags if a["status"] == "recusado"),
         "pontual_pct": round(100 * sum(1 for m in vieram if m["pontual"]) / len(vieram)) if vieram else None,
@@ -333,3 +335,208 @@ def validar_carga(d):
 def placa_limpa(p):
     p = re.sub(r"[^A-Za-z0-9]", "", str(p or "")).upper()
     return p[:8] or None
+
+# ═════════════════════════ fase 2: o fornecedor agenda (link ou portal) ═════════════════════════
+CORTE = {"pendente": "Esperando o comprador aceitar", "aceito": "Entrega menor aceita", "recusado": "O comprador prefere esperar completar"}
+MOTIVOS_CANCELA = {"fornecedor": "Cancelado pelo fornecedor", "mercado": "Cancelado pelo mercado",
+                   "completar": "O comprador prefere receber o pedido completo"}
+DIAS_A_FRENTE = 21                        # até quando o link oferece horário
+
+
+def itens_da_entrega(abertos, entrada):
+    """O que vai no caminhão, item a item. `abertos`: {numped: [{codprod, descricao, qt_aberta, qtunitcx}]} dos
+    pedidos escolhidos; `entrada`: [{numped, codprod, qt}] só do que MUDOU (padrão: vai tudo).
+
+    → (itens, tem_corte). Mandar a mais que o pedido não é opção: vira nota diferente do pedido."""
+    mudou = {}
+    for e in entrada or []:
+        try:
+            chave = (int(e["numped"]), int(e["codprod"]))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Item inválido.")
+        mudou[chave] = _num(e.get("qt"), 0, 1e7, "Quantidade")
+    itens, corte = [], False
+    for numped, lista in (abertos or {}).items():
+        for it in lista:
+            ab = float(it["qt_aberta"])
+            vai = mudou.pop((int(numped), int(it["codprod"])), ab)
+            if vai > ab + 1e-6:
+                raise ValueError(f"{it.get('descricao') or it['codprod']}: o pedido tem {ab:g} em aberto.")
+            corte = corte or vai < ab - 1e-6
+            itens.append({"numped": int(numped), "codprod": int(it["codprod"]), "descricao": it.get("descricao"),
+                          "qt_aberta": ab, "qt_vai": vai, "qtunitcx": it.get("qtunitcx")})
+    if mudou:
+        raise ValueError("Há item que não é destes pedidos.")
+    if itens and not any(i["qt_vai"] > 0 for i in itens):
+        raise ValueError("Nenhum produto vai nesta entrega.")
+    return itens, corte
+
+
+def cortes(itens):
+    """Só os itens que vão a menos que o pedido."""
+    return [i for i in itens or [] if float(i["qt_vai"]) < float(i["qt_aberta"]) - 1e-6]
+
+
+def dentro_do_prazo(inicio, agora, antecedencia_h):
+    """O fornecedor ainda pode marcar, trocar ou cancelar este horário? (antecedência mínima)"""
+    return _dt(inicio) - agora >= timedelta(hours=float(antecedencia_h))
+
+
+def janelas_fornecedor(local, regras, dia, duracao, ocupados, normais, agora):
+    """As janelas do dia que o FORNECEDOR pode escolher: sem folga e respeitando a antecedência mínima."""
+    return [j for j in janelas(local, regras, dia, duracao, ocupados, agora=agora, ocupados_normais=normais)
+            if dentro_do_prazo(j["inicio"], agora, regras["antecedencia_h"])]
+
+
+# ═════════════════════════ fase 3: nota × pedido × confirmado ═════════════════════════
+TOL_QTD, TOL_PRECO = 0.005, 0.01          # 0,5% na quantidade (mínimo 1 un) e 1% no preço: o resto é arredondamento
+
+
+def _br(v, casas=0):
+    return f"{float(v):,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def conferir_nota(itens, nota_itens, precos=None):
+    """Confere a NOTA contra o que foi confirmado para esta entrega (pedido menos o corte aceito).
+
+    `itens`: o que vai no caminhão (`itens_da_entrega`); `nota_itens`: [{codprod|None, descricao, qt_un, vl_un}] de
+    todas as notas da entrega somadas; `precos`: {codprod: preço do pedido}, quando o ERP deixa saber.
+    → {situacao: 'igual'|'diferente', divergencias: [{tipo, codprod, descricao, texto, valor}], impacto}.
+
+    Produto da nota que não deu para reconhecer no cadastro sai como "não reconhecido", nunca como produto a
+    mais: acusar o fornecedor de um erro que pode ser do nosso cadastro queima a confiança na tela."""
+    precos = precos or {}
+    esperado, nota, dif = {}, {}, []
+    for i in itens or []:
+        e = esperado.setdefault(i["codprod"], {"qt": 0.0, "descricao": i.get("descricao")})
+        e["qt"] += float(i["qt_vai"])
+    sem_cadastro = []
+    for n in nota_itens or []:
+        if not n.get("codprod"):
+            sem_cadastro.append(n)
+            continue
+        x = nota.setdefault(int(n["codprod"]), {"qt": 0.0, "valor": 0.0, "descricao": n.get("descricao")})
+        x["qt"] += float(n.get("qt_un") or 0)
+        x["valor"] += float(n.get("qt_un") or 0) * float(n.get("vl_un") or 0)
+    for cod, e in esperado.items():
+        n = nota.get(cod)
+        if not n:
+            if e["qt"] > 0:
+                dif.append({"tipo": "falta", "codprod": cod, "descricao": e["descricao"], "valor": None,
+                            "texto": f"{_br(e['qt'])} un confirmadas e fora da nota"})
+            continue
+        un = n["valor"] / n["qt"] if n["qt"] else 0.0
+        if abs(n["qt"] - e["qt"]) > max(1.0, e["qt"] * TOL_QTD):
+            dif.append({"tipo": "qtd", "codprod": cod, "descricao": e["descricao"], "valor": round((n["qt"] - e["qt"]) * un, 2),
+                        "texto": f"nota com {_br(n['qt'])} un, confirmado {_br(e['qt'])}"})
+        p = float(precos.get(cod) or 0)
+        if p > 0 and un > p * (1 + TOL_PRECO):
+            dif.append({"tipo": "preco", "codprod": cod, "descricao": e["descricao"], "valor": round((un - p) * n["qt"], 2),
+                        "texto": f"preço R$ {_br(un, 2)} na nota, R$ {_br(p, 2)} no pedido"})
+    for cod, n in nota.items():
+        if cod not in esperado:
+            dif.append({"tipo": "a_mais", "codprod": cod, "descricao": n["descricao"], "valor": round(n["valor"], 2),
+                        "texto": f"{_br(n['qt'])} un na nota e fora do pedido"})
+    for n in sem_cadastro:
+        dif.append({"tipo": "nao_reconhecido", "codprod": None, "descricao": n.get("descricao"),
+                    "valor": round(float(n.get("qt_un") or 0) * float(n.get("vl_un") or 0), 2),
+                    "texto": "não deu para reconhecer no cadastro: confira na doca"})
+    # item não reconhecido explica o que "faltou": os dois juntos quase sempre são o mesmo produto
+    return {"situacao": "diferente" if dif else "igual", "divergencias": dif,
+            "impacto": round(sum(abs(d["valor"]) for d in dif if d["valor"] and d["tipo"] != "nao_reconhecido"), 2)}
+
+
+# ═════════════════════════ fase 4: a nota do fornecedor (e a régua do mercado) ═════════════════════════
+PESOS = {"pontualidade": 35, "comparecimento": 25, "nota_certa": 20, "entrega_completa": 10, "tempo_doca": 10}
+ROTULO_PESO = {"pontualidade": "Chega no horário", "comparecimento": "Comparece", "nota_certa": "Nota igual ao pedido",
+               "entrega_completa": "Manda o pedido completo", "tempo_doca": "Descarrega no tempo previsto"}
+MIN_ENTREGAS_NOTA = 3
+
+
+def _em_cima_da_hora(a, antecedencia_h):
+    """Cancelamento do FORNECEDOR dentro da antecedência mínima: a doca ficou vazia, vale como falta."""
+    return a["status"] == "cancelado" and a.get("motivo") == "fornecedor" and a.get("cancelado_em") and \
+        not dentro_do_prazo(a["inicio"], _dt(a["cancelado_em"]), antecedencia_h)
+
+
+def nota_fornecedor(ags, regras):
+    """Nota de 0 a 100 com a conta ABERTA: cada critério com o peso, o resultado e de onde veio.
+
+    Critério sem dado (ex.: nenhuma nota fiscal conferida) sai da conta e o peso dele se reparte entre os
+    outros; menos de 3 entregas previstas → sem nota ("poucos dados"), para uma falta não virar zero."""
+    tol, ant = int(regras["tolerancia_min"]), float(regras["antecedencia_h"])
+    previstas = [a for a in ags if a["status"] in ("liberado", "descarregado", "na_doca", "chegou", "recusado", "nao_compareceu")
+                 or _em_cima_da_hora(a, ant)]
+    if len(previstas) < MIN_ENTREGAS_NOTA:
+        return {"nota": None, "entregas": len(previstas), "conta": []}
+    ms = [(a, medidas(a, tol)) for a in previstas]
+    vieram = [(a, m) for a, m in ms if a.get("chegou_em") and a.get("origem") != "encaixe"]
+    faltas = sum(1 for a in previstas if a["status"] == "nao_compareceu")
+    em_cima = sum(1 for a in previstas if a["status"] == "cancelado")
+    com_nf = [a for a in previstas if a.get("nota_situacao") in ("igual", "diferente")]
+    com_itens = [a for a in previstas if a.get("itens")]
+    docas = [(m["doca_min"], _min(a["inicio"], a["fim"])) for a, m in vieram if m["doca_min"] is not None]
+    dados = {}
+    if vieram:
+        ok = sum(1 for _a, m in vieram if m["pontual"])
+        dados["pontualidade"] = (ok / len(vieram), f"{ok} de {len(vieram)} chegaram até {tol} min depois do horário")
+    dados["comparecimento"] = (1 - (faltas + em_cima) / len(previstas),
+                               f"{faltas} {'falta' if faltas == 1 else 'faltas'} e {em_cima} "
+                               f"{'cancelamento' if em_cima == 1 else 'cancelamentos'} em cima da hora em {len(previstas)}")
+    if com_nf:
+        ok = sum(1 for a in com_nf if a["nota_situacao"] == "igual")
+        dados["nota_certa"] = (ok / len(com_nf), f"{ok} de {len(com_nf)} notas iguais ao pedido")
+    if com_itens:
+        ok = sum(1 for a in com_itens if not cortes(a["itens"]))
+        dados["entrega_completa"] = (ok / len(com_itens), f"{ok} de {len(com_itens)} entregas com o pedido inteiro")
+    if docas:
+        ok = sum(1 for d, p in docas if d <= p * 1.15)
+        dados["tempo_doca"] = (ok / len(docas), f"{ok} de {len(docas)} dentro do tempo previsto (com 15% de margem)")
+    soma = sum(PESOS[k] for k in dados)
+    conta = [{"codigo": k, "rotulo": ROTULO_PESO[k], "peso": round(100 * PESOS[k] / soma), "pct": round(100 * v),
+              "pontos": round(100 * PESOS[k] / soma * v, 1), "detalhe": d} for k, (v, d) in dados.items()]
+    return {"nota": round(sum(100 * PESOS[k] / soma * v for k, (v, _d) in dados.items())), "entregas": len(previstas),
+            "faltas": faltas + em_cima, "conta": conta}
+
+
+def faixa_nota(n):
+    return None if n is None else "boa" if n >= 80 else "media" if n >= 60 else "ruim"
+
+
+def regua_do_mercado(ags, tolerancia_min):
+    """Como o MERCADO cumpre a própria agenda: quanto o caminhão que chegou no horário esperou. Só conta quem
+    foi pontual — a espera de quem chegou atrasado não é culpa da casa. Por hora do dia, para saber onde aperta."""
+    ok = [(a, m) for a in ags for m in (medidas(a, tolerancia_min),) if m["pontual"] and m["espera_min"] is not None]
+    horas = {}
+    for a, m in ok:
+        horas.setdefault(_dt(a["inicio"]).hour, []).append(m["espera_min"])
+    ate30 = sum(1 for _a, m in ok if m["espera_min"] <= 30)
+    return {"caminhoes": len(ok), "espera_media": _media([m["espera_min"] for _a, m in ok]),
+            "ate_30_pct": round(100 * ate30 / len(ok)) if ok else None,
+            "mais_de_2h": sum(1 for _a, m in ok if m["espera_min"] > 120),
+            "por_hora": [{"hora": h, "caminhoes": len(v), "espera": _media(v)} for h, v in sorted(horas.items())]}
+
+
+def calibrar(ags, regras, minimo=10):
+    """O tempo de descarga que a Portaria MEDIU, por tipo de carga, contra o configurado. Mediana, para um
+    caminhão que ficou esquecido na doca não estragar a conta. → {tipo: {configurado, medido, amostras}}."""
+    d = regras["descarga"]
+    por = {}
+    for a in ags:
+        c, real = a.get("carga") or {}, _min(a.get("doca_em"), a.get("descarregou_em"))
+        if real is None or c.get("batida") or not c.get("paletes"):
+            continue
+        por.setdefault(c.get("tipo", "seco"), []).append(max(0.0, real - float(d["base_min"])) / float(c["paletes"]))
+    out = {}
+    for t, v in por.items():
+        if len(v) >= minimo and t in d["min_palete"]:
+            v.sort()
+            m = v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+            out[t] = {"configurado": float(d["min_palete"][t]), "medido": max(0.5, round(m, 1)), "amostras": len(v)}
+    return out
+
+
+def capacidade_semana(local, regras):
+    """[entregas que cabem] de seg a dom (0 = não recebe) — a capacidade que a Negociação passa a ler. Dia ABERTO
+    vale pelo menos 1: na Negociação, zero quer dizer "sem limite", e um sábado curto viraria dia infinito."""
+    return [max(1, d["caminhoes"]) if d["aberto"] else 0 for d in estimativa(local, regras)["por_dia"]]

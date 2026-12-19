@@ -96,7 +96,7 @@
   // ── 1. entrar com o e-mail ──
   function telaEntrar(msg) {
     $('#titulo').textContent = 'Portal do fornecedor';
-    $('#meta').textContent = 'Cotações e pedidos do mercado, num lugar só.';
+    $('#meta').textContent = 'Cotações, pedidos e entregas do mercado, num lugar só.';
     $('#sair').hidden = true;
     const pre = new URLSearchParams(location.search).get('email') || '';
     $('#tela').innerHTML = `<div class="cartao">
@@ -157,8 +157,11 @@
     $('#titulo').textContent = 'Olá' + (j.nome ? ', ' + j.nome.split(' ')[0] : '');
     $('#meta').innerHTML = `<span class="forns">Você atende: ${j.fornecedores.map(f => esc(f.fornecedor || ('fornecedor ' + f.codfornec))).join(' · ')}</span>`;
     $('#sair').hidden = false;
-    const neg = (j.secoes || {}).negociacao;
+    const neg = (j.secoes || {}).negociacao, ag = (j.secoes || {}).agendamento;
     let html = '';
+    if (ag && !ag.erro) html += `<h2>Entregas</h2><a class="cartao clica" href="/fornecedor/entregas"><div>
+        ${ag.proximas.length ? ag.proximas.map(p => `<div class="nome">${quando(p.inicio)}</div><div class="sub" style="margin-bottom:6px">${esc(p.local)}${j.fornecedores.length > 1 ? ' · ' + esc(p.fornecedor) : ''}${p.status === 'pendente' ? ' · esperando o comprador' : ''}</div>`).join('') : '<div class="nome">Nenhuma entrega marcada</div>'}
+        ${ag.a_marcar ? `<span class="etq pend">${ag.a_marcar} ${ag.a_marcar === 1 ? 'pedido' : 'pedidos'} sem horário</span>` : ''}</div><span class="seta">${ag.a_marcar ? 'Marcar' : 'Abrir'} ›</span></a>`;
     if (neg && !neg.erro) {
       const abertas = neg.cotacoes.filter(c => c.aberta), outras = neg.cotacoes.filter(c => !c.aberta);
       html += `<h2>Cotações abertas</h2>` + (abertas.length ? abertas.map(c => `<a class="cartao clica" href="/fornecedor/cotacao/${c.cfid}">

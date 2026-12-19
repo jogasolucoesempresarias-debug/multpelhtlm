@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Passe do motorista</title>
+<!-- O que o motorista mostra na portaria. O QR leva só o código da entrega; quem registra a chegada é o porteiro, logado. -->
+<style>
+  * { box-sizing: border-box; } body { margin: 0; background: #f4f5f7; color: #14181f; font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; margin: 0 auto; padding: 18px; text-align: center; }
+  .c { background: #fff; border: 1px solid #e3e6eb; border-radius: 16px; padding: 20px; }
+  .s { color: #5b6472; font-size: .92rem; } .q { font-size: 1.5rem; font-weight: 700; margin: 4px 0; }
+  img { width: 230px; height: 230px; margin: 14px auto 4px; display: block; } .cod { font: 700 1.9rem ui-monospace, Consolas, monospace; letter-spacing: 4px; }
+  .et { display: inline-block; border-radius: 99px; padding: 4px 14px; font-weight: 600; background: #e3f4ea; color: #0f7a4a; margin-top: 10px; }
+  .et.p { background: #fff4e0; color: #8a5300; } .et.r { background: #fdecea; color: #b42318; }
+  a { display: inline-block; margin-top: 14px; color: #0b6bcb; font-weight: 600; text-decoration: none; }
+</style>
+</head>
+<body><main><div class="c" id="c"><div class="s">Carregando…</div></div><p class="s" id="dica"></p></main>
+<script>
+'use strict';
+(async function () {
+  const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const base = location.pathname.replace(/\/$/, ''), TZ = { timeZone: 'America/Sao_Paulo' }, c = document.getElementById('c');
+  let j; try { const r = await fetch(base + '/dados', { cache: 'no-store' }); j = await r.json(); } catch (e) { c.textContent = 'Sem conexão. Tente de novo.'; return; }
+  if (!j.ok) { c.textContent = j.error; return; }
+  const d = new Date(j.inicio), ruim = ['cancelado', 'recusado', 'nao_compareceu'].includes(j.status);
+  c.innerHTML = `<div class="s">Entrega em</div><b>${esc(j.empresa)}</b><div>${esc(j.local)}</div>
+    <div class="q">${esc(d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit', ...TZ }))} às ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', ...TZ })}</div>
+    <div class="s">${esc(j.fornecedor)} · ${esc(j.carga)} · doca ${j.doca}${j.pedidos.length ? '<br>pedido ' + j.pedidos.join(', ') : j.pedidos_txt ? '<br>pedido ' + esc(j.pedidos_txt) : ''}</div>
+    ${ruim ? '' : `<img src="${base}/qr.svg" alt="QR do agendamento"><div class="cod">${esc(j.codigo)}</div>`}
+    <div class="et ${j.status === 'pendente' ? 'p' : ruim ? 'r' : ''}">${esc(j.status_rotulo)}</div>
+    ${j.endereco ? `<br><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(j.endereco)}" target="_blank" rel="noopener">Como chegar: ${esc(j.endereco)}</a>` : ''}`;
+  document.getElementById('dica').textContent = ruim ? 'Este horário não vale mais. Fale com quem marcou a entrega.'
+    : `Mostre na portaria ao chegar. Depois de ${j.tolerancia_min} minutos de atraso o horário pode ser dado a outro.`;
+})();
+</script></body></html>

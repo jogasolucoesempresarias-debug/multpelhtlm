@@ -49,6 +49,17 @@ def _evento(cur, aid, quando, tipo, de, para, texto=None):
                    VALUES (%s,%s,%s,%s,%s,%s,%s)""", (aid, quando, "Demonstração", tipo, de, para, texto))
 
 
+def _nota_e_itens(rng, perfil, st, ini):
+    """(itens, situação da nota, ciente) do histórico: quem atrasa também erra mais a nota e manda menos."""
+    if st in ("agendado", "nao_compareceu"):
+        return None, None, None
+    ruim = perfil != "pontual"
+    menos = rng.random() < (0.25 if ruim else 0.06)
+    nota = None if rng.random() < 0.2 else "diferente" if rng.random() < (0.35 if ruim else 0.08) else "igual"
+    itens = [{"numped": 0, "codprod": 0, "descricao": "Produto", "qt_aberta": 100, "qt_vai": 70 if menos else 100}]
+    return Json(itens), nota, ini if nota == "diferente" else None
+
+
 def _gravar(cur, f, dia, ini, fim, doca, forn, carga, origem, rng, agora):
     """Um agendamento com a história que a hora permite: o que já devia ter acontecido aconteceu."""
     cod, nome, perfil = forn
@@ -75,11 +86,12 @@ def _gravar(cur, f, dia, ini, fim, doca, forn, carga, origem, rng, agora):
     elif agora > ini + timedelta(minutes=tol):
         st = "nao_compareceu" if atraso <= tol else "agendado"     # o atrasado ainda vai chegar
     cur.execute("""INSERT INTO ag_agendamento (codfilial, dia, inicio, fim, doca, codfornec, fornecedor, numpeds, carga,
-                     placa, origem, status, chegou_em, doca_em, descarregou_em, liberado_em, criado_em)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,'{}',%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                     placa, origem, status, chegou_em, doca_em, descarregou_em, liberado_em, criado_em, codigo, itens, nota_situacao,
+                     nota_ciente_em)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,'{}',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (f, dia, ini, fim, doca, cod, nome, Json(carga), _placa(rng) if campos else None, origem, st,
                  campos.get("chegou_em"), campos.get("doca_em"), campos.get("descarregou_em"), campos.get("liberado_em"),
-                 ini - timedelta(days=rng.randint(1, 4))))
+                 ini - timedelta(days=rng.randint(1, 4)), store.novo_codigo(), *_nota_e_itens(rng, perfil, st, ini)))
     aid = cur.fetchone()[0]
     _evento(cur, aid, ini - timedelta(days=2), "agendado", None, "agendado", "Agendado (demonstração).")
     seq = [("chegou", "agendado", "chegou"), ("doca", "chegou", "na_doca"),
@@ -148,6 +160,64 @@ def refazer_hoje(cur, locais, regras, hoje, agora):
     cur.execute("""INSERT INTO ag_config (chave, valor) VALUES ('demo_dia', %s)
                    ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor""",
                 (Json({"data": hoje.isoformat(), "construido_em": agora.isoformat()}),))
+    return n
+
+
+def _vaga(cur, loc, regras, dia, carga):
+    """Primeira janela livre do dia para a carga — a regra de verdade, contra o que já está gravado."""
+    cur.execute("SELECT doca, inicio, fim FROM ag_agendamento WHERE codfilial = %s AND dia = %s AND status = ANY(%s)",
+                (loc["codfilial"], dia, list(core.OCUPA_DOCA)))
+    occ = [(d, core._dt(i), core._dt(f)) for d, i, f in cur.fetchall()]
+    dur = core.duracao_descarga(regras, paletes=carga["paletes"], volumes=carga["volumes"], tipo=carga["tipo"], batida=carga["batida"])
+    js = core.janelas(loc, regras, dia, dur, occ, encaixe=True)
+    if not js:
+        return None
+    ini = datetime.fromisoformat(js[len(js) // 2]["inicio"])
+    return ini, ini + timedelta(minutes=dur), js[len(js) // 2]["doca"]
+
+
+def destaques(cur, locais, regras, hoje, agora, pedidos, contatos, comprador, semente=5):
+    """O que a apresentação mostra ao vivo nas fases 2 a 4. `pedidos`: [{numped, codfornec, fornecedor, codfilial, itens:
+    [{codprod, descricao, qt, qtunitcx}]}] em aberto, dos quais os dois primeiros viram: uma entrega MENOR esperando o
+    comprador e uma com a nota DIFERENTE. `contatos`: [(cod, nome)] do portal, que ganham histórico para terem nota."""
+    rng = random.Random(semente)
+    por = {l["codfilial"]: l for l in locais}
+    loc0 = locais[0]
+    for cod, nome in contatos:
+        for i in (4, 8, 13, 19, 26, 33):
+            dia = hoje - timedelta(days=i)
+            carga = _carga(rng)
+            v = _vaga(cur, loc0, regras, dia, carga)
+            if v:
+                _gravar(cur, loc0["codfilial"], dia, v[0], v[1], v[2], (cod, nome, "pontual"), carga, "interno", rng, agora)
+    n = 0
+    for k, p in enumerate(pedidos[:2]):
+        loc = por.get(p["codfilial"]) or loc0
+        carga = {"tipo": "seco", "batida": False, "paletes": 8 + 4 * k, "volumes": 0, "peso": None, "veiculo": "Truck"}
+        v = next((x for d in range(2, 9) for x in (_vaga(cur, loc, regras, hoje + timedelta(days=d), carga),) if x), None)
+        if not v:
+            continue
+        itens, corte = core.itens_da_entrega(
+            {p["numped"]: [{**i, "qt_aberta": i["qt"]} for i in p["itens"]]},
+            [{"numped": p["numped"], "codprod": i["codprod"], "qt": i["qt"] // 2 if j else 0} for j, i in enumerate(p["itens"][:2])] if k == 0 else None)
+        cur.execute("""INSERT INTO ag_agendamento (codfilial, dia, inicio, fim, doca, codfornec, fornecedor, numpeds, carga, origem, status,
+                         codigo, itens, corte_status, codcomprador, contato, obs)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'fornecedor',%s,%s,%s,%s,%s,'Central de entregas',%s) RETURNING id""",
+                    (loc["codfilial"], v[0].date(), v[0], v[1], v[2], p["codfornec"], p["fornecedor"], [p["numped"]], Json(carga),
+                     "pendente" if corte else "agendado", store.novo_codigo(), Json(itens), "pendente" if corte else None, comprador,
+                     "Faltou na fábrica, completo na semana que vem" if corte else None))
+        aid = cur.fetchone()[0]
+        _evento(cur, aid, agora - timedelta(hours=3), "agendado", None, "pendente" if corte else "agendado",
+                "Agendado pelo fornecedor." + (" Vai menos que o pedido: espera o comprador." if corte else ""))
+        if not corte:
+            nota = [{"codprod": i["codprod"], "descricao": i["descricao"], "qt_un": i["qt_vai"] * (1.2 if j == 0 else 1), "vl_un": 8.9}
+                    for j, i in enumerate(itens)]
+            conf = core.conferir_nota(itens, nota)
+            cur.execute("UPDATE ag_agendamento SET nota_situacao = %s, conferencia = %s WHERE id = %s", (conf["situacao"], Json(conf), aid))
+            cur.execute("INSERT INTO ag_nota (agendamento_id, chave, numero, emissao, valor, origem, itens) VALUES (%s,%s,%s,%s,%s,'erp',%s)",
+                        (aid, "9" * 36 + f"{aid:08d}", "48213", hoje, round(sum(x["qt_un"] * x["vl_un"] for x in nota), 2), Json(nota)))
+            _evento(cur, aid, agora - timedelta(hours=1), "nota", None, None, "Nota 48213 DIFERENTE do pedido.")
+        n += 1
     return n
 
 

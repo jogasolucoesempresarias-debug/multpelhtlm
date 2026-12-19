@@ -6,8 +6,8 @@ não está logado ("não existe", em vez de "existe mas você não pode").
 
 O interruptor é lido da env A CADA requisição (como na Negociação), não importado do `server`.
 
-Fase 0: a página do módulo (menu próprio: Portaria, Agenda, Fornecedores, Configuração) e a
-CONFIGURAÇÃO dos locais de recebimento. Agenda, portaria e o link do fornecedor vêm nas fases 1–2.
+Aqui fica a tela do MERCADO: Portaria, Agenda, Fornecedores e Configuração. O que o fornecedor faz (link e
+portal) mora em `externo.py`; as regras comuns às duas portas, em `servico.py`.
 """
 import os
 
@@ -43,8 +43,23 @@ def _erro(msg, status=400):
 
 def _quem():
     u = store.usuario(session.get("user_id"))
+    admin = session.get("role") == "admin"
     return {"id": session.get("user_id"), "nome": u.get("nome") or session.get("nome"),
-            "papel": core.papel(session.get("role"), u.get("gestor_recebimento"))}
+            "papel": core.papel(session.get("role"), u.get("gestor_recebimento")),
+            "codcomprador": u.get("codcomprador"), "gestor_compras": bool(admin or u.get("gestor_compras"))}
+
+
+def _pode_dar_acesso(q):
+    """Cadastrar quem entra no Portal. ⚠️ O contato vê cotações, preços e pedidos do fornecedor: se o porteiro pudesse
+    cadastrar, bastaria pôr o próprio e-mail para ver o que a tela dele não mostra. O LINK de marcar entrega pode:
+    ele só abre pedido, quantidade e horário."""
+    return q["papel"] == "gestor" or q["gestor_compras"] or bool(q["codcomprador"])
+
+
+def _pode_decidir(q, ag):
+    """Aceitar uma entrega menor e dar ciência de nota diferente é de quem COMPROU (ou dos gestores), não do
+    porteiro: o recebimento vê a pendência, mas não decide pelo comprador."""
+    return q["papel"] == "gestor" or q["gestor_compras"] or bool(q["codcomprador"] and q["codcomprador"] == ag.get("codcomprador"))
 
 
 def _filiais():
@@ -85,6 +100,14 @@ def _locais(regras):
 @bp.route("/")
 def pagina():
     return send_from_directory(_AQUI, "agendamento.html")
+
+
+@bp.route("/sw.js")
+def service_worker():
+    """Portaria sem internet. Servido daqui (e não de /static) porque o alcance dele é a pasta de onde sai."""
+    r = send_from_directory(_AQUI, "sw.js", mimetype="text/javascript")
+    r.headers["Cache-Control"] = "no-cache"
+    return r
 
 
 # ───────────────────────── contexto e configuração ─────────────────────────
@@ -168,7 +191,7 @@ def api_simular():
 
 
 # ═════════════════════════ fase 1: agenda interna + portaria ═════════════════════════
-from datetime import date, datetime, timedelta  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
 
 from estoque import core as EC  # noqa: E402
 
@@ -201,6 +224,20 @@ def _enfeitar(ag, regras):
             **core.medidas(ag, regras["tolerancia_min"])}
 
 
+_LIMPEZA = {"dia": None}
+DIAS_DA_PLACA = 180
+
+
+def _rotina_do_dia(codfilial, hoje):
+    """Sem segurar a tela: procura no ERP as notas das próximas entregas (no máximo a cada 10 min) e, uma vez por dia,
+    apaga a placa das entregas antigas (dado do motorista: guardar o mínimo)."""
+    from . import servico
+    servico.em_segundo_plano(servico.ler_notas_do_erp, codfilial)
+    if _LIMPEZA["dia"] != hoje:
+        _LIMPEZA["dia"] = hoje
+        servico.em_segundo_plano(store.esquecer_placas, hoje - timedelta(days=DIAS_DA_PLACA))
+
+
 @bp.route("/api/dia")
 def api_dia():
     """A agenda de UM dia num local. É a chamada da Portaria e da Agenda: só banco, sem ERP —
@@ -214,6 +251,7 @@ def api_dia():
         from . import demo
         if demo.ligado():            # só na demonstração: hoje coerente com a hora (ver demo.py)
             demo.talvez_refazer_hoje([l for l in _locais(regras) if l["configurado"] and l["ativo"]], regras)
+    _rotina_do_dia(loc["codfilial"], agora.date())
     ags = store.dia(loc["codfilial"], d)
     vencidos = [a["id"] for a in ags if core.atrasado_demais(a, agora, regras["tolerancia_min"])]
     if vencidos:
@@ -225,6 +263,7 @@ def api_dia():
                     "local": {"codfilial": loc["codfilial"], "nome": loc["nome"], "docas": loc["docas"]},
                     "abre": jd[0].isoformat() if jd else None, "fecha": jd[1].isoformat() if jd else None,
                     "agendamentos": [_enfeitar(a, regras) for a in ags],
+                    "notas": _notas([a["codfornec"] for a in ags], regras) if request.args.get("notas") else {},
                     "resumo": core.resumo(ags, regras["tolerancia_min"]),
                     "motivos_recusa": core.MOTIVOS_RECUSA, "tipos_carga": core.TIPOS_CARGA})
 
@@ -336,10 +375,17 @@ def api_pendentes():
 
 
 def _ocupacao(loc, d, excluir=None):
-    occ = [o for o in store.ocupados_do_dia(loc["codfilial"], d)]
-    todos = [(o[0], core._dt(o[1]), core._dt(o[2])) for o in occ]
-    normais = [(o[0], core._dt(o[1]), core._dt(o[2])) for o in occ if o[3] != "encaixe"]
-    return todos, normais
+    from . import servico
+    return servico.ocupacao(loc, d, excluir)
+
+
+def _notas(codfornecs, regras, dias=90):
+    """{codfornec: nota} dos fornecedores do dia, para o bloco da agenda avisar de quem costuma dar trabalho."""
+    cods = {c for c in codfornecs if c}
+    por = {}
+    for a in store.do_fornecedor(cods, core.agora_brt().date() - timedelta(days=dias)):
+        por.setdefault(a["codfornec"], []).append(a)
+    return {str(c): core.nota_fornecedor(v, regras)["nota"] for c, v in por.items()}
 
 
 @bp.route("/api/janelas", methods=["POST"])
@@ -399,6 +445,7 @@ def api_agendar():
     numpeds = sorted({int(EC._n(n)) for n in (b.get("numpeds") or []) if int(EC._n(n)) > 0})
     r = store.criar({"codfilial": loc["codfilial"], "dia": d, "inicio": ini, "fim": fim, "codfornec": cf,
                      "fornecedor": (forn.get("FORNECEDOR") or "").strip(), "numpeds": numpeds, "carga": carga,
+                     "codcomprador": int(EC._n(forn.get("CODCOMPRADOR"))) or None,
                      "placa": core.placa_limpa(b.get("placa")), "obs": (b.get("obs") or "").strip()[:300] or None,
                      "origem": "encaixe" if encaixe else "interno",
                      "texto": f"Agendado por {q['nome']} para {ini.strftime('%d/%m %H:%M')}."},
@@ -483,9 +530,15 @@ def api_acao(aid):
         if b.get("motivo") not in core.MOTIVOS_RECUSA:
             return _erro("Escolha o motivo.")
         extra["motivo"], texto = b["motivo"], core.MOTIVOS_RECUSA[b["motivo"]]
+    if acao == "cancelar":                       # quem pediu: o cancelamento do fornecedor em cima da hora pesa na nota dele
+        extra["motivo"] = "fornecedor" if b.get("motivo") == "fornecedor" else "mercado"
+        texto = core.MOTIVOS_CANCELA[extra["motivo"]] + "."
     res = store.aplicar(aid, acao, para, campo, _quando(b.get("quando")), q, chave, extra, texto)
     if res is None:
         return _erro("Agendamento não encontrado.", 404)
+    if acao == "cancelar" and res == "ok" and extra["motivo"] == "mercado":
+        from . import servico
+        servico.avisar(ag, "cancelado")
     loc, _e = _local_cfg(ag["codfilial"])
     return jsonify({"ok": True, "repetido": res == "repetido",
                     "agendamento": _enfeitar(store.obter(aid), loc["regras"] if loc else core.REGRAS_PADRAO)})
@@ -509,18 +562,220 @@ def api_obter(aid):
     ag = store.obter(aid)
     if not ag or ag["codfilial"] not in _filiais():
         return _erro("Agendamento não encontrado.", 404)
+    from . import externo
     loc, _e = _local_cfg(ag["codfilial"])
-    return jsonify({"ok": True, "agendamento": _enfeitar(ag, loc["regras"] if loc else core.REGRAS_PADRAO)})
+    regras = loc["regras"] if loc else core.REGRAS_PADRAO
+    return jsonify({"ok": True, "agendamento": {**_enfeitar(ag, regras), "cortes": core.cortes(ag.get("itens"))},
+                    "notas": store.notas(aid), "pode_decidir": _pode_decidir(_quem(), ag),
+                    "nota_fornecedor": _notas([ag["codfornec"]], regras).get(str(ag["codfornec"])),
+                    "passe": f"{externo.PR.url_base()}/entrega/passe/{externo.codigo_do_passe(aid)}" if ag.get("codigo") else None})
+
+
+@bp.route("/api/codigo/<codigo>")
+def api_codigo(codigo):
+    """O porteiro leu o QR do motorista (ou digitou o código): qual entrega é?"""
+    aid = store.por_codigo(codigo.upper().removeprefix("AG:"))
+    ag = store.obter(aid) if aid else None
+    if not ag or ag["codfilial"] not in _filiais():
+        return _erro("Código não encontrado.", 404)
+    return jsonify({"ok": True, "id": aid, "codfilial": ag["codfilial"], "local": _nome(ag["codfilial"]), "dia": ag["dia"],
+                    "inicio": ag["inicio"], "fornecedor": ag["fornecedor"], "status": ag["status"],
+                    "hoje": ag["dia"] == core.agora_brt().date().isoformat()})
+
+
+# ═════════════════════════ fases 2 e 3: corte, nota, troca de horário ═════════════════════════
+def _ag_ou_404(aid):
+    ag = store.obter(aid)
+    return ag if ag and ag["codfilial"] in _filiais() else None
+
+
+def _tentar(fn):
+    from . import servico
+    try:
+        return fn()
+    except servico.Erro as e:
+        return _erro(str(e), e.status)
+
+
+@bp.route("/api/pendencias")
+def api_pendencias():
+    """O que pede ação na agenda: entrega menor esperando o aceite e nota diferente do pedido."""
+    from . import servico
+    q = _quem()
+    f = request.args.get("local")
+    if f not in _filiais():
+        return _erro("Local de recebimento não existe.", 404)
+    L = store.pendencias(core.agora_brt().date() - timedelta(days=2), codfilial=f)
+    return jsonify({"ok": True, "pendencias": [{**servico.resumo_pendencia(a, _nome(f)), "pode_decidir": _pode_decidir(q, a)} for a in L]})
+
+
+@bp.route("/api/agendamentos/<int:aid>/corte", methods=["POST"])
+def api_corte(aid):
+    from . import servico
+    q, ag = _quem(), _ag_ou_404(aid)
+    if not ag:
+        return _erro("Agendamento não encontrado.", 404)
+    if not _pode_decidir(q, ag):
+        return _erro("Quem decide a entrega menor é o comprador ou o gestor.", 403)
+    aceitar = (request.get_json(silent=True) or {}).get("aceitar")
+    if not isinstance(aceitar, bool):
+        return _erro("Diga se aceita ou se espera completar.")
+    return _tentar(lambda: jsonify({"ok": True, "status": servico.decidir_corte(aid, aceitar, q)}))
+
+
+@bp.route("/api/agendamentos/<int:aid>/ciente", methods=["POST"])
+def api_ciente(aid):
+    q, ag = _quem(), _ag_ou_404(aid)
+    if not ag:
+        return _erro("Agendamento não encontrado.", 404)
+    if not _pode_decidir(q, ag):
+        return _erro("Quem dá ciência da diferença é o comprador ou o gestor.", 403)
+    if not store.nota_ciente(aid, q):
+        return _erro("Não há diferença pendente nesta entrega.", 409)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/agendamentos/<int:aid>/nota", methods=["POST"])
+def api_nota(aid):
+    """O recebimento anexa o XML (o fornecedor mandou por e-mail, por exemplo)."""
+    from . import externo, servico
+    q, ag = _quem(), _ag_ou_404(aid)
+    if not ag:
+        return _erro("Agendamento não encontrado.", 404)
+    return _tentar(lambda: jsonify({"ok": True, "conferencia": servico.anexar_nota(ag, externo.corpo_xml(), q)}))
+
+
+@bp.route("/api/agendamentos/<int:aid>/mover", methods=["POST"])
+def api_mover(aid):
+    """Arrastou o bloco na agenda: outro horário, outro dia ou outra doca, com a duração que já tinha. O recebimento
+    pode usar a folga. Mudou o horário → o fornecedor é avisado sozinho."""
+    from . import servico
+    q, ag = _quem(), _ag_ou_404(aid)
+    if not ag:
+        return _erro("Agendamento não encontrado.", 404)
+    loc, erro = _local_cfg(ag["codfilial"])
+    if erro:
+        return _erro(erro)
+    b = request.get_json(silent=True) or {}
+    try:
+        ini = core._dt(b.get("inicio"))
+    except (TypeError, ValueError):
+        ini = None
+    if not ini:
+        return _erro("Horário inválido.")
+    ini = ini.replace(second=0, microsecond=0)
+    fim = ini + (core._dt(ag["fim"]) - core._dt(ag["inicio"]))
+    jd = core.janela_do_dia(loc, ini.date())
+    if not jd or ini < jd[0] or fim > jd[1]:
+        return _erro("Fora do horário de recebimento deste dia.", 409)
+    if ini < core.agora_brt() and ini != core._dt(ag["inicio"]):
+        return _erro("Esse horário já passou.", 409)
+    doca = int(EC._n(b.get("doca"))) or None
+    if doca and not 1 <= doca <= loc["docas"]:
+        return _erro("Doca inválida.")
+
+    def escolher(occ):
+        livres = core.docas_livres(occ, loc["docas"], ini, fim)
+        return (doca if doca in livres else None) if doca else (livres or [None])[0]
+    mudou = ini != core._dt(ag["inicio"])
+    r = store.remarcar(aid, {"codfilial": ag["codfilial"], "dia": ini.date(), "inicio": ini, "fim": fim}, q, escolher,
+                       f"Mudou para {ini.strftime('%d/%m %H:%M')}, doca {doca}." if doca else f"Mudou para {ini.strftime('%d/%m %H:%M')}.")
+    if r == "fechado":
+        return _erro("Só dá para mudar entrega que ainda não chegou.", 409)
+    if not r:
+        return _erro("Já há outro caminhão nessa doca nesse horário.", 409)
+    avisados = servico.avisar(store.obter(aid), "remarcado") if mudou else 0
+    return jsonify({"ok": True, "doca": r["doca"], "avisados": avisados})
+
+
+# ───────────────────────── o acesso do fornecedor: link e contatos do portal ─────────────────────────
+def _forn_ou_none(cod):
+    try:
+        return ER._cadastro_fornecedores().get(cod)
+    except Exception:                                              # noqa: BLE001
+        return None
+
+
+@bp.route("/api/fornecedores/<int:cod>")
+def api_fornecedor(cod):
+    """Tudo de um fornecedor: a nota com a conta aberta, o link e quem entra no portal."""
+    from portal import store as PS
+
+    from . import externo, servico
+    f = _forn_ou_none(cod)
+    if not f:
+        return _erro("Fornecedor não encontrado.", 404)
+    l = store.link(cod)
+    contatos = PS.contatos_listar([cod]) if PS.garantir() else []
+    return jsonify({"ok": True, "codfornec": cod, "fornecedor": (f.get("FORNECEDOR") or "").strip(),
+                    "nota": servico.nota_do_fornecedor(cod, _regras(), min(365, max(7, request.args.get("dias", default=90, type=int)))),
+                    "link": {"url": externo.url_do_link(cod, l["versao"]), "ultimo_acesso": l["ultimo_acesso"]} if l and l["ativo"] else None,
+                    "portal": f"{externo.PR.url_base()}/fornecedor/", "pode_cadastrar": _pode_dar_acesso(_quem()),
+                    "contatos": [{k: c[k] for k in ("id", "nome", "email", "ativo", "ultimo_acesso")} for c in contatos]})
+
+
+@bp.route("/api/fornecedores/<int:cod>/link", methods=["POST", "DELETE"])
+def api_link(cod):
+    """Liga o link do fornecedor (o mesmo sempre), gera OUTRO (`novo`: o anterior para de abrir) ou desliga."""
+    from . import externo
+    q = _quem()
+    if not _forn_ou_none(cod):
+        return _erro("Fornecedor não encontrado.", 404)
+    if request.method == "DELETE":
+        store.link_desligar(cod, q)
+        return jsonify({"ok": True})
+    v = store.link_ativar(cod, q, novo=(request.get_json(silent=True) or {}).get("novo") is True)
+    return jsonify({"ok": True, "url": externo.url_do_link(cod, v)})
+
+
+@bp.route("/api/fornecedores/<int:cod>/contatos", methods=["POST"])
+def api_contato(cod):
+    """Cadastra quem entra no Portal por este fornecedor. E-mail que já existe ganha mais este fornecedor (o
+    representante que atende várias indústrias), sem perder os que tinha."""
+    from portal import store as PS
+    q, f = _quem(), _forn_ou_none(cod)
+    if not _pode_dar_acesso(q):
+        return _erro("Quem dá acesso ao portal é o gestor ou o comprador. Você pode mandar o link.", 403)
+    if not f:
+        return _erro("Fornecedor não encontrado.", 404)
+    if not PS.garantir():
+        return _erro("Portal indisponível agora.", 503)
+    b = request.get_json(silent=True) or {}
+    email = PS.email_norm(b.get("email"))[:200]
+    if "@" not in email or " " in email or "." not in email.split("@")[-1]:
+        return _erro("E-mail inválido.")
+    atual = next((c for c in PS.contatos_listar() if PS.email_norm(c["email"]) == email), None)
+    forns = [x for x in (atual or {}).get("fornecedores", []) if x["codfornec"] != cod]
+    forns.append({"codfornec": cod, "fornecedor": (f.get("FORNECEDOR") or "").strip()})
+    PS.contato_salvar({"email": email, "nome": str(b.get("nome") or (atual or {}).get("nome") or "").strip()[:120] or None,
+                       "telefone": (atual or {}).get("telefone"), "ativo": True}, forns, q["nome"], (atual or {}).get("id"))
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/medicao")
+def api_medicao():
+    """O tempo de descarga que a Portaria mediu nos últimos 60 dias, contra o configurado."""
+    hoje = core.agora_brt().date()
+    return jsonify({"ok": True, "tipos": core.calibrar(store.periodo(None, hoje - timedelta(days=60), hoje), _regras())})
 
 
 @bp.route("/api/indicadores")
 def api_indicadores():
-    """Por fornecedor, no período: entregas, pontualidade, faltas, espera e doca. Matéria-prima da
-    nota do fornecedor (fase 4) — aqui os números abertos."""
+    """Por fornecedor, no período: a nota e os números que a formam, do pior para o melhor. E a régua do próprio
+    mercado: quanto esperou o caminhão que chegou no horário."""
     dias = min(365, max(7, request.args.get("dias", default=90, type=int)))
     f = request.args.get("local") or None
     hoje = core.agora_brt().date()
     ags = store.periodo(f, hoje - timedelta(days=dias), hoje)
-    tol = _regras()["tolerancia_min"]
+    regras = _regras()
+    tol = regras["tolerancia_min"]
+    por = {}
+    for a in ags:
+        por.setdefault(a["codfornec"], []).append(a)
+    forns = core.por_fornecedor(ags, tol)
+    for x in forns:
+        x["nota"] = core.nota_fornecedor(por[x["codfornec"]], regras)["nota"]
+        x["faixa"] = core.faixa_nota(x["nota"])
+    forns.sort(key=lambda x: (x["nota"] is None, x["nota"] or 0, -(x["faltas"] or 0)))
     return jsonify({"ok": True, "dias": dias, "resumo": core.resumo([a for a in ags if a["status"] != "cancelado"], tol),
-                    "fornecedores": core.por_fornecedor(ags, tol)})
+                    "mercado": core.regua_do_mercado(ags, tol), "fornecedores": forns})

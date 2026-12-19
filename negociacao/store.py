@@ -316,9 +316,12 @@ _CAMPOS_ITEM = ("codprod", "descricao", "qt_un", "custo_un", "custo_ref", "preco
 
 
 def _iso(row):
+    """Datas em texto. ⚠️ Hora com fuso sai SEMPRE no horário de Brasília: o banco de produção roda em UTC
+    e as telas cortam o dia do texto — uma resposta às 22h aparecia com a data do dia seguinte."""
+    from .core import BRT
     for k, v in list(row.items()):
         if hasattr(v, "isoformat"):
-            row[k] = v.isoformat()
+            row[k] = (v.astimezone(BRT) if getattr(v, "tzinfo", None) else v).isoformat()
         elif v is not None and type(v).__name__ == "Decimal":
             row[k] = float(v)
     return row

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Marcar entrega</title>
+<!--
+  O fornecedor marca a própria entrega (agendamento/externo.py). Abre pelo link do WhatsApp (sem login) ou dentro
+  do Portal: o servidor só troca BASE e VOLTAR. Modelo: marcar consulta. Três passos, um por tela:
+    1. o pedido · 2. o que vai (já vem tudo marcado) · 3. a carga e o horário (só aparecem os que cabem).
+  Autocontida: quem abre é de fora, no celular, e nunca viu o sistema. Quem decide o que cabe é o servidor.
+-->
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb;
+          --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; --alerta:#8a5300; --alerta-fundo:#fff4e0; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
+  header { background: var(--card); border-bottom: 1px solid var(--linha); padding: 16px 18px 14px; }
+  header .dentro, main { max-width: 720px; margin: 0 auto; }
+  main { padding: 14px; }
+  .empresa { font-size: .8rem; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
+  h1 { font-size: 1.25rem; margin: 4px 0 2px; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  .meta, .sub { font-size: .88rem; color: var(--suave); }
+  .passos { display: flex; gap: 6px; margin-top: 10px; }
+  .passos i { flex: 1; height: 5px; border-radius: 3px; background: var(--linha); }
+  .passos i.on { background: var(--acento); }
+  .aviso { border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; font-size: .92rem; }
+  .aviso.ok { background: var(--ok-fundo); color: var(--ok); }
+  .aviso.erro { background: var(--erro-fundo); color: var(--erro); }
+  .aviso.info { background: #e8f1fb; color: #0b4a8a; }
+  .cartao { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 15px 16px; margin-bottom: 10px; }
+  .escolhe { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+  .escolhe input { width: 24px; height: 24px; margin: 2px 0 0; flex-shrink: 0; accent-color: var(--acento); }
+  .escolhe.on { border-color: var(--acento); box-shadow: 0 0 0 1px var(--acento) inset; }
+  .escolhe.off { opacity: .5; }
+  .nome { font-weight: 600; }
+  .etq { display: inline-block; font-size: .76rem; font-weight: 600; border-radius: 999px; padding: 2px 9px; background: #eef0f3; color: var(--suave); }
+  .etq.ok { background: var(--ok-fundo); color: var(--ok); }
+  .etq.pend { background: var(--alerta-fundo); color: var(--alerta); }
+  .etq.ruim { background: var(--erro-fundo); color: var(--erro); }
+  .quando { font-size: 1.15rem; font-weight: 700; margin: 2px 0; }
+  .botoes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  button, .bt { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 18px; background: var(--acento); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; text-align: center; }
+  button.leve, .bt.leve { background: #eef2f7; color: var(--texto); padding: 10px 14px; font-size: .9rem; }
+  button.perigo { background: transparent; color: var(--erro); padding: 10px 8px; font-size: .9rem; }
+  button:disabled { opacity: .45; }
+  label.t { display: block; font-size: .88rem; color: var(--suave); margin: 14px 0 6px; }
+  input[type=text], input[type=number], select, textarea { width: 100%; font: inherit; font-size: 1.05rem; padding: 12px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chips button { background: #eef2f7; color: var(--texto); padding: 11px 14px; border: 1px solid transparent; }
+  .chips button.on { background: #fff; border-color: var(--acento); color: var(--acento); box-shadow: 0 0 0 1px var(--acento) inset; }
+  .passo { display: flex; align-items: center; gap: 14px; }
+  .passo button { width: 56px; height: 52px; padding: 0; font-size: 1.5rem; background: #eef2f7; color: var(--texto); }
+  .passo b { font-size: 1.6rem; min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+  .dias { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 8px; margin: 0 -2px; }
+  .dias button { flex: 0 0 auto; background: var(--card); color: var(--texto); border: 1px solid var(--linha); padding: 9px 13px; line-height: 1.2; font-size: .88rem; }
+  .dias button b { display: block; font-size: 1.1rem; }
+  .dias button.on { border-color: var(--acento); box-shadow: 0 0 0 1px var(--acento) inset; color: var(--acento); }
+  .horas { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; }
+  .horas button { background: var(--card); color: var(--texto); border: 1px solid var(--linha); padding: 13px 0; font-variant-numeric: tabular-nums; }
+  .horas button.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  .item { display: grid; grid-template-columns: 1fr 108px; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--linha); }
+  .item:first-child { border-top: 0; }
+  .item input { text-align: right; padding: 10px; }
+  .item.menos .nome { color: var(--alerta); }
+  footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--linha); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+  footer .dentro { max-width: 720px; margin: 0 auto; display: flex; gap: 10px; }
+  footer button { flex: 1; } footer button.leve { flex: 0 0 auto; }
+  .voltar { display: inline-block; margin-bottom: 6px; color: var(--acento); font-weight: 600; text-decoration: none; font-size: .9rem; }
+  .numeros { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; text-align: center; }
+  .numeros b { display: block; font-size: 1.25rem; }
+  ul.dif { margin: 8px 0 0; padding-left: 18px; font-size: .88rem; }
+  .vazio { text-align: center; color: var(--suave); padding: 22px 10px; font-size: .92rem; }
+</style>
+</head>
+<body>
+<header><div class="dentro"><a class="voltar" id="portal" hidden>‹ Voltar ao portal</a>
+  <div class="empresa" id="empresa">&nbsp;</div><h1 id="titulo">Entregas</h1><div class="meta" id="meta">Carregando…</div>
+  <div class="passos" id="passos" hidden><i></i><i></i><i></i></div></div></header>
+<main><div id="aviso"></div><div id="tela"></div></main>
+<footer id="rodape" hidden><div class="dentro"><button class="leve" id="antes">Voltar</button><button id="seguir">Continuar</button></div></footer>
+<script>
+'use strict';
+(function () {
+  const BASE = /*BASE*/'', VOLTAR = /*VOLTAR*/'';
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+  const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const TZ = { timeZone: 'America/Sao_Paulo' };
+  const n0 = v => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  const dataBR = s => { const [, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}`; };
+  const hora = s => new Date(s).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', ...TZ });
+  const diaTxt = s => { const t = new Date(s).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit', ...TZ }); return t[0].toUpperCase() + t.slice(1); };
+  const lerNum = t => { t = String(t || '').trim(); if (!t) return 0; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); const v = Number(t); return isFinite(v) && v >= 0 ? v : NaN; };
+  const aviso = (tipo, t) => { $('#aviso').innerHTML = t ? `<div class="aviso ${tipo}" role="status">${t}</div>` : ''; if (t) window.scrollTo(0, 0); };
+  let D = null;                        // o que o servidor mandou
+  let F = null;                        // a entrega que está sendo marcada
+
+  async function api(caminho, corpo, cru) {
+    let r, j = {};
+    try {
+      r = await fetch(BASE + caminho, corpo === undefined ? { cache: 'no-store', credentials: 'same-origin' }
+        : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': cru ? 'application/xml' : 'application/json' }, body: cru ? corpo : JSON.stringify(corpo) });
+    } catch (e) { throw new Error('Sem conexão. Tente de novo.'); }
+    try { j = await r.json(); } catch (e) { /* sem corpo */ }
+    if (j.sair && VOLTAR) { location.href = VOLTAR; }
+    if (!r.ok) { const e = new Error(j.error || 'Não foi possível agora. Tente de novo.'); e.status = r.status; throw e; }
+    return j;
+  }
+  function cab(titulo, meta, passo) {
+    $('#titulo').textContent = titulo; $('#meta').textContent = meta || '';
+    $('#passos').hidden = !passo; $$('#passos i').forEach((i, k) => i.classList.toggle('on', k < (passo || 0)));
+    window.scrollTo(0, 0);
+  }
+  function rodape(seguir, aoSeguir, aoVoltar, pode) {
+    $('#rodape').hidden = !seguir; if (!seguir) return;
+    $('#seguir').textContent = seguir; $('#seguir').disabled = pode === false; $('#seguir').onclick = aoSeguir; $('#antes').onclick = aoVoltar;
+  }
+
+  // ───── início: o que já está marcado e o que falta marcar ─────
+  const ETQ = { agendado: 'ok', pendente: 'pend', chegou: 'ok', na_doca: 'ok', descarregado: 'ok', liberado: 'ok', nao_compareceu: 'ruim', recusado: 'ruim', cancelado: '' };
+  function cartaoEntrega(a) {
+    const anda = a.status === 'liberado' ? `liberado às ${hora(a.liberado_em)}` : a.status === 'descarregado' ? `descarregou às ${hora(a.descarregou_em)}`
+      : a.status === 'na_doca' ? `na doca desde ${hora(a.doca_em)}` : a.status === 'chegou' ? `chegou às ${hora(a.chegou_em)}, esperando doca` : '';
+    const nota = { igual: '<span class="etq ok">nota igual ao pedido</span>', diferente: '<span class="etq ruim">nota diferente do pedido</span>', recebida: '<span class="etq ok">nota recebida</span>' }[a.nota] || '';
+    const zap = `Entrega em ${D.empresa}, ${a.local}: ${diaTxt(a.inicio)}, ${hora(a.inicio)}. Código ${a.codigo}. Passe do motorista: ${a.passe}`;
+    const viva = ['agendado', 'pendente'].includes(a.status);
+    return `<div class="cartao"><div class="sub">${esc(a.local)}${D.fornecedores.length > 1 ? ' · ' + esc(a.fornecedor) : ''}</div>
+      <div class="quando">${esc(diaTxt(a.inicio))}, ${hora(a.inicio)}</div>
+      <span class="etq ${ETQ[a.status] || ''}">${esc(a.status_rotulo)}</span> ${nota}
+      <div class="sub" style="margin-top:6px">${[a.pedidos.length ? 'Pedido ' + a.pedidos.join(', ') : a.pedidos_txt ? 'Pedido ' + esc(a.pedidos_txt) : '', a.codigo ? 'código <b>' + esc(a.codigo) + '</b>' : '', anda].filter(Boolean).join(' · ')}</div>
+      ${a.motivo && ['cancelado', 'recusado'].includes(a.status) ? `<div class="sub">${esc(a.motivo)}</div>` : ''}
+      ${a.status === 'pendente' ? '<div class="sub" style="margin-top:6px">Você vai mandar menos que o pedido. O horário está guardado e vale quando o comprador aceitar.</div>' : ''}
+      ${a.divergencias.length ? `<ul class="dif">${a.divergencias.map(d => `<li><b>${esc(d.descricao)}</b>: ${esc(d.texto)}</li>`).join('')}</ul>` : ''}
+      ${viva ? `<div class="botoes"><a class="bt leve" href="${esc(a.passe)}" target="_blank" rel="noopener">Passe do motorista</a>
+        <a class="bt leve" href="https://wa.me/?text=${encodeURIComponent(zap)}" target="_blank" rel="noopener">Mandar no WhatsApp</a>
+        <a class="bt leve" href="${esc(a.passe)}/agenda.ics">Pôr na agenda</a>` : '<div class="botoes">'}
+        ${a.pode_anexar ? `<button class="leve" data-nota="${a.id}">Anexar XML da nota</button>` : ''}
+        ${a.pode_mexer ? `<button class="leve" data-trocar="${a.id}">Trocar horário</button><button class="perigo" data-cancelar="${a.id}">Cancelar</button>` : ''}</div>
+      ${viva && !a.pode_mexer ? `<div class="sub" style="margin-top:8px">Faltam menos de ${D.antecedencia_h} horas: para mudar, fale com o recebimento.</div>` : ''}</div>`;
+  }
+
+  async function inicio(msg) {
+    try { D = await api('/inicio'); } catch (e) { $('#meta').textContent = ''; $('#tela').innerHTML = ''; aviso('erro', esc(e.message)); return; }
+    F = null; rodape(null); aviso(msg ? 'ok' : '', msg || '');
+    $('#empresa').textContent = D.empresa;
+    cab('Entregas', D.fornecedores.map(f => f.fornecedor).join(' · '));
+    const vivas = D.agendamentos.filter(a => !['liberado', 'recusado', 'cancelado', 'nao_compareceu'].includes(a.status)).sort((a, b) => a.inicio.localeCompare(b.inicio));
+    const outras = D.agendamentos.filter(a => !vivas.includes(a)).slice(0, 8);
+    const x = D.numeros;
+    $('#tela').innerHTML = `<button id="nova" style="width:100%">${D.pedidos.length ? `Marcar entrega (${D.pedidos.length} ${D.pedidos.length === 1 ? 'pedido' : 'pedidos'} sem horário)` : 'Marcar entrega'}</button>
+      <h2>Marcadas</h2>${vivas.map(cartaoEntrega).join('') || '<div class="cartao vazio">Nenhuma entrega marcada.</div>'}
+      ${x && x.nota != null ? `<h2>Seus números, 90 dias</h2><div class="cartao numeros"><div><b>${x.nota}</b><span class="sub">nota de entrega</span></div>
+        <div><b>${x.pontual_pct == null ? '—' : x.pontual_pct + '%'}</b><span class="sub">no horário</span></div><div><b>${x.espera_media == null ? '—' : Math.round(x.espera_media) + ' min'}</b><span class="sub">espera média</span></div></div>` : ''}
+      ${outras.length ? `<h2>Últimos dias</h2>${outras.map(cartaoEntrega).join('')}` : ''}`;
+    $('#nova').onclick = () => { F = { pedidos: new Set(), qt: {}, carga: { tipo: 'seco', batida: false, paletes: 6, volumes: 0, veiculo: '' }, menos: false }; aviso('', ''); D.pedidos.length ? passo1() : semPedido(); };
+    $$('[data-cancelar]').forEach(b => b.onclick = async () => {
+      if (!confirm('Cancelar esta entrega? O horário fica livre para outro fornecedor.')) return;
+      try { await api(`/${b.dataset.cancelar}/cancelar`, {}); inicio('Entrega cancelada.'); } catch (e) { aviso('erro', esc(e.message)); }
+    });
+    $$('[data-trocar]').forEach(b => b.onclick = () => trocar(D.agendamentos.find(a => a.id === +b.dataset.trocar)));
+    $$('[data-nota]').forEach(b => b.onclick = () => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = '.xml,text/xml,application/xml';
+      i.onchange = async () => {
+        if (!i.files[0]) return;
+        if (i.files[0].size > 2 * 1024 * 1024) { aviso('erro', 'Arquivo grande demais: anexe só o XML da nota.'); return; }
+        b.disabled = true;
+        try {
+          const r = await api(`/${b.dataset.nota}/nota`, await i.files[0].arrayBuffer(), true);
+          await inicio(r.situacao === 'igual' ? 'Nota conferida: igual ao pedido.' : r.situacao === 'recebida' ? 'Nota recebida.' : '');
+          if (r.situacao === 'diferente') aviso('erro', 'A nota está <b>diferente do pedido</b>. Veja as diferenças na entrega e acerte antes de o caminhão sair.');
+        } catch (e) { aviso('erro', esc(e.message)); b.disabled = false; }
+      };
+      i.click();
+    });
+  }
+
+  // ───── passo 1: o pedido ─────
+  const escolhidos = () => D.pedidos.filter(p => F.pedidos.has(p.numped));
+  function passo1() {
+    cab('Qual pedido vai?', 'Pode juntar pedidos da mesma loja no mesmo caminhão.', 1);
+    const um = escolhidos()[0];
+    $('#tela').innerHTML = D.pedidos.map(p => {
+      const on = F.pedidos.has(p.numped), off = um && !on && (um.codfilial !== p.codfilial || um.codfornec !== p.codfornec);
+      return `<label class="cartao escolhe ${on ? 'on' : ''} ${off ? 'off' : ''}"><input type="checkbox" value="${p.numped}" ${on ? 'checked' : ''} ${off ? 'disabled' : ''}>
+        <span><span class="nome">Pedido ${p.numped}</span><span class="sub" style="display:block">${esc(p.local)}${D.fornecedores.length > 1 ? ' · ' + esc((D.fornecedores.find(f => f.codfornec === p.codfornec) || {}).fornecedor) : ''}${p.previsao ? ' · previsto para ' + dataBR(p.previsao) : ''} · ${p.itens.length} ${p.itens.length === 1 ? 'produto' : 'produtos'}</span></span></label>`;
+    }).join('') + '<div style="text-align:center;margin-top:14px"><button class="leve" id="outro">Meu pedido não está na lista</button></div>';
+    $$('.escolhe input').forEach(c => c.onchange = () => { c.checked ? F.pedidos.add(+c.value) : F.pedidos.delete(+c.value); const y = window.scrollY; passo1(); window.scrollTo(0, y); });
+    $('#outro').onclick = semPedido;
+    rodape(F.pedidos.size > 1 ? `Continuar com ${F.pedidos.size} pedidos` : 'Continuar', passo2, () => inicio(), F.pedidos.size > 0);
+  }
+
+  function semPedido() {
+    F.pedidos.clear();
+    cab('Qual pedido vai?', D.erp ? 'Escreva o número do pedido de compra.' : 'Os pedidos do mercado estão indisponíveis agora. Escreva o número.', 1);
+    $('#tela').innerHTML = `<div class="cartao">${D.fornecedores.length > 1 ? `<label class="t" for="s-f" style="margin-top:0">Fornecedor</label><select id="s-f">${D.fornecedores.map(f => `<option value="${f.codfornec}">${esc(f.fornecedor)}</option>`).join('')}</select>` : ''}
+      ${D.locais.length > 1 ? `<label class="t" for="s-l">Loja</label><select id="s-l">${D.locais.map(l => `<option value="${esc(l.codfilial)}">${esc(l.nome)}</option>`).join('')}</select>` : ''}
+      <label class="t" for="s-p">Número do pedido e o que vai</label><input type="text" id="s-p" maxlength="120" placeholder="ex.: 45210, arroz e feijão" value="${esc(F.txt || '')}"></div>`;
+    const ver = () => { $('#seguir').disabled = !$('#s-p').value.trim(); };
+    rodape('Continuar', () => { F.txt = $('#s-p').value.trim(); F.local = ($('#s-l') || {}).value || (D.locais[0] || {}).codfilial; F.forn = +(($('#s-f') || {}).value || D.fornecedores[0].codfornec); passo3(); },
+      () => D.pedidos.length ? passo1() : inicio(), false);
+    $('#s-p').oninput = ver; ver();
+  }
+
+  // ───── passo 2: o que vai (vem tudo marcado; só mexe quem vai mandar menos) ─────
+  const chave = (p, i) => p.numped + ':' + i.codprod;
+  const emCaixa = i => i.qtunitcx && Math.abs(i.qt_aberta / i.qtunitcx - Math.round(i.qt_aberta / i.qtunitcx)) < 1e-6 ? i.qtunitcx : 1;
+  const un = i => emCaixa(i) > 1 ? `caixas com ${n0(i.qtunitcx)}` : 'unidades';
+  function passo2() {
+    const ps = escolhidos(); F.local = ps[0].codfilial; F.forn = ps[0].codfornec; F.txt = null;
+    cab('O que vai nesta entrega?', F.menos ? 'Mude só o que for a menos. Deixe 0 no que não vai.' : 'O normal é mandar o pedido inteiro.', 2);
+    $('#tela').innerHTML = (F.menos ? '' : `<div class="cartao"><div class="nome">Vai tudo: ${ps.reduce((t, p) => t + p.itens.length, 0)} produtos</div><div class="sub">Se faltar algum, avise aqui: o comprador precisa aceitar antes.</div>
+        <div class="botoes"><button class="leve" id="menos">Vou mandar menos</button></div></div>`)
+      + ps.map(p => `<h2>Pedido ${p.numped}</h2><div class="cartao">${p.itens.map(i => { const k = chave(p, i), v = F.qt[k] == null ? i.qt_aberta : F.qt[k];
+        return `<div class="item ${v < i.qt_aberta ? 'menos' : ''}"><div><div class="nome">${esc(i.descricao)}</div><div class="sub">pedido: ${n0(i.qt_aberta / emCaixa(i))} ${un(i)}</div></div>
+          ${F.menos ? `<input type="text" inputmode="decimal" data-k="${k}" aria-label="${esc(i.descricao)}" value="${n0(v / emCaixa(i))}">` : `<div style="text-align:right" class="nome">${n0(i.qt_aberta / emCaixa(i))}</div>`}</div>`; }).join('')}</div>`).join('')
+      + (F.menos ? '<button class="leve" id="tudo">Vai tudo, como no pedido</button>' : '');
+    const todos = {}; ps.forEach(p => p.itens.forEach(i => { todos[chave(p, i)] = i; }));
+    if ($('#menos')) $('#menos').onclick = () => { F.menos = true; passo2(); };
+    if ($('#tudo')) $('#tudo').onclick = () => { F.menos = false; F.qt = {}; passo2(); };
+    $$('[data-k]').forEach(c => { c.onfocus = () => c.select(); c.oninput = () => { const i = todos[c.dataset.k], v = lerNum(c.value) * emCaixa(i);
+      F.qt[c.dataset.k] = v; c.closest('.item').classList.toggle('menos', v < i.qt_aberta); c.style.borderColor = v >= 0 && v <= i.qt_aberta + 1e-6 ? '' : 'var(--erro)'; }; });
+    rodape('Continuar', () => {
+      const ruim = Object.entries(F.qt).find(([k, v]) => todos[k] && !(v >= 0 && v <= todos[k].qt_aberta + 1e-6));
+      if (ruim) { aviso('erro', `${esc(todos[ruim[0]].descricao)}: o pedido tem ${n0(todos[ruim[0]].qt_aberta / emCaixa(todos[ruim[0]]))} ${un(todos[ruim[0]])}. Não dá para mandar mais que o pedido.`); return; }
+      aviso('', ''); passo3();
+    }, passo1);
+  }
+  const mudancas = () => escolhidos().flatMap(p => p.itens.filter(i => F.qt[chave(p, i)] != null && F.qt[chave(p, i)] < i.qt_aberta).map(i => ({ numped: p.numped, codprod: i.codprod, qt: F.qt[chave(p, i)] })));
+
+  // ───── passo 3: a carga e o horário ─────
+  const VEICULOS = ['3/4', 'Toco', 'Truck', 'Carreta', 'Van'];
+  function passo3() {
+    const c = F.carga, loc = D.locais.find(l => l.codfilial === F.local) || {};
+    cab('Carga e horário', loc.nome + (loc.endereco ? ' · ' + loc.endereco : ''), 3);
+    $('#tela').innerHTML = `<div class="cartao">
+        <label class="t" style="margin-top:0">A carga é</label><div class="chips" id="c-tipo">${['seco', 'resfriado', 'congelado'].filter(k => D.tipos_carga[k]).map(k => [k, D.tipos_carga[k]]).map(([k, v]) => `<button type="button" data-v="${k}" class="${c.tipo === k ? 'on' : ''}">${esc(v)}</button>`).join('')}</div>
+        <div class="chips" id="c-forma" style="margin-top:8px"><button type="button" data-v="0" class="${c.batida ? '' : 'on'}">Em paletes</button><button type="button" data-v="1" class="${c.batida ? 'on' : ''}">Solta (batida)</button></div>
+        <div id="c-pal" ${c.batida ? 'hidden' : ''}><label class="t">Quantos paletes</label><div class="passo"><button type="button" data-p="-1" aria-label="Menos um palete">−</button><b>${c.paletes}</b><button type="button" data-p="1" aria-label="Mais um palete">+</button></div></div>
+        <div id="c-vol" ${c.batida ? '' : 'hidden'}><label class="t" for="c-v">Quantos volumes (caixas, fardos)</label><input id="c-v" type="text" inputmode="numeric" value="${c.volumes || ''}"></div>
+        <label class="t">Veículo</label><div class="chips" id="c-vei">${VEICULOS.map(v => `<button type="button" data-v="${v}" class="${c.veiculo === v ? 'on' : ''}">${v}</button>`).join('')}</div></div>
+      <h2>Quando</h2><div id="quando"><div class="vazio">Procurando horários…</div></div>
+      <div class="cartao"><label class="t" for="c-placa" style="margin-top:0">Placa (opcional, pode dizer na portaria)</label><input id="c-placa" type="text" maxlength="8" autocomplete="off" style="text-transform:uppercase" value="${esc(F.placa || '')}">
+        <label class="t" for="c-obs">Recado para o recebimento (opcional)</label><input id="c-obs" type="text" maxlength="300" value="${esc(F.obs || '')}"></div>`;
+    const um = (cx, fn) => $$(cx + ' button').forEach(b => b.onclick = () => { $$(cx + ' button').forEach(x => x.classList.toggle('on', x === b)); fn(b.dataset.v); });
+    um('#c-tipo', v => { c.tipo = v; horarios(); });
+    um('#c-forma', v => { c.batida = v === '1'; $('#c-pal').hidden = c.batida; $('#c-vol').hidden = !c.batida; horarios(); });
+    um('#c-vei', v => { c.veiculo = v; });
+    $$('[data-p]').forEach(b => b.onclick = () => { c.paletes = Math.max(1, Math.min(60, c.paletes + +b.dataset.p)); $('#c-pal b').textContent = c.paletes; horarios(); });
+    $('#c-v').oninput = e => { c.volumes = parseInt(e.target.value.replace(/\D/g, ''), 10) || 0; horarios(); };
+    $('#c-placa').oninput = e => { F.placa = e.target.value; }; $('#c-obs').oninput = e => { F.obs = e.target.value; };
+    rodape('Confirmar entrega', confirmar, () => F.txt ? semPedido() : passo2(), false);
+    horarios();
+  }
+
+  let timer = null, vez = 0;
+  function horarios() {
+    clearTimeout(timer); $('#seguir').disabled = true;
+    const c = F.carga, q = new URLSearchParams({ local: F.local, tipo: c.tipo, batida: c.batida ? 1 : 0, paletes: c.batida ? 0 : c.paletes, volumes: c.batida ? c.volumes : 0 });
+    const prev = escolhidos().map(p => p.previsao).filter(Boolean).sort()[0]; if (prev) q.set('a_partir', prev);
+    if (c.batida && !c.volumes) { $('#quando').innerHTML = '<div class="cartao vazio">Diga quantos volumes para ver os horários.</div>'; return; }
+    timer = setTimeout(() => mostrarHorarios(q, ini => { F.inicio = ini; $('#seguir').disabled = !ini; }), 250);
+  }
+  async function mostrarHorarios(q, escolher) {
+    const minha = ++vez; let j;
+    try { j = await api('/dias?' + q); } catch (e) { if (minha === vez) $('#quando').innerHTML = `<div class="cartao vazio">${esc(e.message)}</div>`; return; }
+    if (minha !== vez || !$('#quando')) return;
+    if (!j.dias.length) { escolher(null); $('#quando').innerHTML = '<div class="cartao vazio">Nenhum horário livre para esta carga nas próximas 3 semanas. Fale com o recebimento.</div>'; return; }
+    let dia = j.sugerido;
+    const pintar = () => {
+      const d = j.dias.find(x => x.data === dia), ja = d.janelas.some(w => w.inicio === F.inicio) ? F.inicio : d.janelas[0].inicio;
+      $('#quando').innerHTML = `<div class="dias">${j.dias.map(x => `<button type="button" data-d="${x.data}" class="${x.data === dia ? 'on' : ''}">${esc(x.dia_semana)}<b>${dataBR(x.data)}</b></button>`).join('')}</div>
+        <div class="horas">${d.janelas.map(w => `<button type="button" data-h="${esc(w.inicio)}" class="${w.inicio === ja ? 'on' : ''}">${w.hora}</button>`).join('')}</div>
+        <div class="sub" style="margin:8px 2px 14px">Descarga de cerca de ${j.duracao} minutos. Só aparecem horários em que ela cabe.</div>`;
+      const sel = $('.dias .on'); if (sel) sel.parentNode.scrollLeft = sel.offsetLeft - 60;
+      $$('[data-d]').forEach(b => b.onclick = () => { dia = b.dataset.d; pintar(); });
+      $$('[data-h]').forEach(b => b.onclick = () => { $$('[data-h]').forEach(x => x.classList.toggle('on', x === b)); escolher(b.dataset.h); });
+      escolher(ja);
+    };
+    pintar();
+  }
+
+  async function confirmar() {
+    $('#seguir').disabled = true; aviso('', '');
+    try {
+      const r = await api('/agendar', { codfornec: F.forn, local: F.local, pedidos: [...F.pedidos], pedidos_txt: F.txt, mudancas: mudancas(),
+        carga: F.carga, inicio: F.inicio, placa: F.placa, obs: F.obs });
+      await inicio(r.status === 'pendente' ? 'Horário guardado. Como vai menos que o pedido, ele vale quando o comprador aceitar.'
+        : 'Entrega confirmada. Mande o <b>passe do motorista</b> para quem vai dirigir.');
+    } catch (e) { aviso('erro', esc(e.message)); if (e.status === 409) horarios(); else $('#seguir').disabled = false; }
+  }
+
+  // ───── trocar o horário de uma entrega já marcada ─────
+  function trocar(a) {
+    F = { inicio: a.inicio }; aviso('', '');
+    cab('Trocar horário', `${a.local} · hoje marcado para ${diaTxt(a.inicio)}, ${hora(a.inicio)}`);
+    $('#tela').innerHTML = '<div id="quando"><div class="vazio">Procurando horários…</div></div>';
+    let novo = null;
+    rodape('Trocar para este horário', async () => {
+      $('#seguir').disabled = true;
+      try { await api(`/${a.id}/trocar`, { inicio: novo }); inicio(`Horário trocado para ${diaTxt(novo)}, ${hora(novo)}.`); }
+      catch (e) { aviso('erro', esc(e.message)); mostrarHorarios(new URLSearchParams({ troca: a.id }), x => { novo = x; $('#seguir').disabled = !x; }); }
+    }, () => inicio(), false);
+    mostrarHorarios(new URLSearchParams({ troca: a.id }), x => { novo = x; $('#seguir').disabled = !x || x === a.inicio; });
+  }
+
+  if (VOLTAR) { $('#portal').href = VOLTAR; $('#portal').hidden = false; }
+  inicio();
+})();
+</script>
+</body>
+</html>

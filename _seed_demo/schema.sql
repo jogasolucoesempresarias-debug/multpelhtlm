@@ -367,3 +367,30 @@ CREATE INDEX IF NOT EXISTS ix_fda_dtent    ON faturamento_devolucao_avulsa (dten
 CREATE INDEX IF NOT EXISTS ix_pcpedc_data  ON pcpedc (data, codusur);
 CREATE INDEX IF NOT EXISTS ix_pcest_prod   ON pcest (codprod);
 CREATE INDEX IF NOT EXISTS ix_pcee_prod    ON pcestendereco (codprod);
+
+-- ---------------------------------------------------------------------
+-- NOTAS FISCAIS RECEBIDAS (módulo Agendamento, fase 3): o formato que o extrator grava ao ler, no banco do
+-- cliente, o XML que o ERP já baixou. Contrato em agendamento/notas_erp.py.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS nfe_recebida (
+    chave      VARCHAR(44) PRIMARY KEY,
+    numero     TEXT,
+    dtemissao  DATE,
+    cnpj_emit  VARCHAR(14),
+    valor      NUMERIC(14,2),
+    pedidos    BIGINT[]
+);
+CREATE TABLE IF NOT EXISTS nfe_recebida_item (
+    chave      VARCHAR(44),
+    nitem      INTEGER,
+    codprod    INTEGER,
+    cprod      TEXT,
+    ean        TEXT,
+    descricao  TEXT,
+    un_com     TEXT,
+    qt_com     NUMERIC(14,3),
+    un_trib    TEXT,
+    qt_trib    NUMERIC(14,3),
+    valor      NUMERIC(14,2),
+    PRIMARY KEY (chave, nitem)
+);

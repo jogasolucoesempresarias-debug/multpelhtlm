@@ -11,10 +11,23 @@ reaplica em runtime como rede de segurança (Postgres que subiu depois do app).
 """
 import json
 import os
+import secrets
 from contextlib import contextmanager
+from datetime import timedelta
 
 import psycopg2
 from psycopg2.extras import Json
+
+from .core import OCUPA_DOCA
+
+# agendamento que ainda vale (o pedido já tem horário): o cancelado, o recusado e quem faltou liberam o pedido
+EM_PE = OCUPA_DOCA
+_LETRAS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"       # sem O/0 e I/1: o porteiro digita lendo do celular
+
+
+def novo_codigo():
+    return "".join(secrets.choice(_LETRAS) for _ in range(7))
+
 
 DDL = """
 ALTER TABLE multpel_users ADD COLUMN IF NOT EXISTS gestor_recebimento BOOLEAN DEFAULT false;
@@ -70,6 +83,45 @@ CREATE TABLE IF NOT EXISTS ag_evento (
 );
 CREATE INDEX IF NOT EXISTS ag_evento_ag ON ag_evento (agendamento_id, quando);
 
+-- fase 2: o fornecedor agenda (pelo portal ou pelo link dele)
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS codigo        VARCHAR(10);
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS itens         JSONB;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS pedidos_txt   TEXT;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS corte_status  VARCHAR(12);
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS corte_por     TEXT;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS corte_em      TIMESTAMPTZ;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS codcomprador  INTEGER;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS contato       TEXT;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS contato_email TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS ag_agendamento_codigo ON ag_agendamento (codigo);
+-- fase 3: a nota fiscal da entrega (só o resumo: o arquivo não é guardado)
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS nota_situacao VARCHAR(12);
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS conferencia   JSONB;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS nota_ciente_em  TIMESTAMPTZ;
+ALTER TABLE ag_agendamento ADD COLUMN IF NOT EXISTS nota_ciente_por TEXT;
+CREATE TABLE IF NOT EXISTS ag_nota (
+    id              SERIAL PRIMARY KEY,
+    agendamento_id  INTEGER NOT NULL REFERENCES ag_agendamento(id) ON DELETE CASCADE,
+    chave           VARCHAR(44) NOT NULL,
+    numero          TEXT,
+    emissao         DATE,
+    valor           NUMERIC,
+    origem          VARCHAR(10) NOT NULL,
+    itens           JSONB,
+    recebida_em     TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (agendamento_id, chave)
+);
+CREATE INDEX IF NOT EXISTS ag_nota_chave ON ag_nota (chave);
+-- o link do fornecedor: o código é ASSINADO (nada para vazar do banco); trocar a versão mata o anterior
+CREATE TABLE IF NOT EXISTS ag_link (
+    codfornec      INTEGER PRIMARY KEY,
+    versao         INTEGER NOT NULL DEFAULT 1,
+    ativo          BOOLEAN NOT NULL DEFAULT true,
+    ultimo_acesso  TIMESTAMPTZ,
+    atualizado_em  TIMESTAMPTZ DEFAULT now(),
+    atualizado_por TEXT
+);
+
 CREATE TABLE IF NOT EXISTS ag_config (
     chave          TEXT PRIMARY KEY,
     valor          JSONB,
@@ -123,12 +175,15 @@ def _log(cur, uid, rota, params):
 
 
 def usuario(uid):
+    """⚠️ `gestor_compras` só existe onde a Negociação está ligada: lida via to_jsonb, ausente vira falso."""
     if not uid:
         return {}
     with _conn() as c, c.cursor() as cur:
-        cur.execute("SELECT COALESCE(gestor_recebimento, false), nome FROM multpel_users WHERE id = %s", (uid,))
+        cur.execute("""SELECT COALESCE(gestor_recebimento, false), nome, codcomprador,
+                              COALESCE((to_jsonb(u) ->> 'gestor_compras')::boolean, false)
+                         FROM multpel_users u WHERE id = %s""", (uid,))
         r = cur.fetchone()
-    return {"gestor_recebimento": bool(r[0]), "nome": r[1]} if r else {}
+    return {"gestor_recebimento": bool(r[0]), "nome": r[1], "codcomprador": r[2], "gestor_compras": bool(r[3])} if r else {}
 
 
 def locais():
@@ -169,14 +224,18 @@ from psycopg2.extras import RealDictCursor  # noqa: E402
 
 _COLS = ("id", "codfilial", "dia", "inicio", "fim", "doca", "codfornec", "fornecedor", "numpeds", "carga", "placa",
          "obs", "origem", "status", "motivo", "chegou_em", "doca_em", "descarregou_em", "liberado_em",
-         "recusado_em", "cancelado_em", "criado_em")
+         "recusado_em", "cancelado_em", "criado_em", "codigo", "itens", "pedidos_txt", "corte_status", "corte_por",
+         "corte_em", "codcomprador", "contato", "contato_email", "nota_situacao", "conferencia", "nota_ciente_em",
+         "nota_ciente_por")
 
 
 def _iso(r):
+    """Hora com fuso sai no horário de Brasília (o banco de produção roda em UTC)."""
+    from .core import BRT
     r = dict(r)
     for k, v in list(r.items()):
         if hasattr(v, "isoformat"):
-            r[k] = v.isoformat()
+            r[k] = (v.astimezone(BRT) if getattr(v, "tzinfo", None) else v).isoformat()
     return r
 
 
@@ -185,17 +244,25 @@ def ocupados(cur, codfilial, ini, fim, excluir=None):
     compareceu liberam a doca)."""
     cur.execute("""SELECT doca, inicio, fim, origem FROM ag_agendamento
                     WHERE codfilial = %s AND inicio < %s AND fim > %s AND id <> %s
-                      AND status IN ('agendado','chegou','na_doca','descarregado','liberado')""",
-                (codfilial, fim, ini, excluir or 0))
+                      AND status = ANY(%s)""",
+                (codfilial, fim, ini, excluir or 0, list(OCUPA_DOCA)))
     return cur.fetchall()
 
 
-def ocupados_do_dia(codfilial, dia):
+def ocupados_periodo(codfilial, de, ate, excluir=None):
+    """{dia: [(doca, ini, fim, origem)]} de um intervalo, numa consulta só (o link mostra 3 semanas)."""
     with _conn() as c, c.cursor() as cur:
-        cur.execute("""SELECT doca, inicio, fim, origem FROM ag_agendamento
-                        WHERE codfilial = %s AND dia = %s
-                          AND status IN ('agendado','chegou','na_doca','descarregado','liberado')""", (codfilial, dia))
-        return cur.fetchall()
+        cur.execute("""SELECT dia, doca, inicio, fim, origem FROM ag_agendamento
+                        WHERE codfilial = %s AND dia BETWEEN %s AND %s AND id <> %s AND status = ANY(%s)""",
+                    (codfilial, de, ate, excluir or 0, list(OCUPA_DOCA)))
+        out = {}
+        for d, *resto in cur.fetchall():
+            out.setdefault(d, []).append(tuple(resto))
+        return out
+
+
+def ocupados_do_dia(codfilial, dia, excluir=None):
+    return ocupados_periodo(codfilial, dia, dia, excluir).get(dia, [])
 
 
 def criar(dados, quem, escolher_doca):
@@ -204,16 +271,27 @@ def criar(dados, quem, escolher_doca):
     segundo recebe None (a tela diz "esse horário acabou de ser ocupado")."""
     with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ag:" + dados["codfilial"],))
+        if dados.get("pedido_unico") and dados.get("numpeds"):      # dois cliques, ou duas pessoas com o mesmo link
+            cur.execute("""SELECT id FROM ag_agendamento WHERE codfornec = %s AND numpeds && %s::int[]
+                             AND status = ANY(%s) AND dia >= %s LIMIT 1""",
+                        (dados["codfornec"], dados["numpeds"], list(EM_PE), dados["dia"] - timedelta(days=30)))
+            r = cur.fetchone()
+            if r:
+                return {"repetido": r["id"]}
         occ = ocupados(cur, dados["codfilial"], dados["inicio"], dados["fim"])
         doca = escolher_doca([(o["doca"], o["inicio"], o["fim"]) for o in occ], dados.get("doca"))
         if not doca:
             return None
         cur.execute("""INSERT INTO ag_agendamento (codfilial, dia, inicio, fim, doca, codfornec, fornecedor, numpeds,
-                         carga, placa, obs, origem, status, chegou_em, criado_por)
+                         carga, placa, obs, origem, status, chegou_em, criado_por, codigo, itens, pedidos_txt, corte_status,
+                         codcomprador, contato, contato_email)
                        VALUES (%(codfilial)s, %(dia)s, %(inicio)s, %(fim)s, %(doca)s, %(codfornec)s, %(fornecedor)s,
-                         %(numpeds)s, %(carga)s, %(placa)s, %(obs)s, %(origem)s, %(status)s, %(chegou_em)s, %(uid)s)
+                         %(numpeds)s, %(carga)s, %(placa)s, %(obs)s, %(origem)s, %(status)s, %(chegou_em)s, %(uid)s,
+                         %(codigo)s, %(itens)s, %(pedidos_txt)s, %(corte_status)s, %(codcomprador)s, %(contato)s, %(contato_email)s)
                        RETURNING id""",
-                    {**dados, "doca": doca, "carga": Json(dados.get("carga")), "uid": quem["id"],
+                    {**{k: None for k in ("pedidos_txt", "corte_status", "codcomprador", "contato", "contato_email")},
+                     **dados, "doca": doca, "carga": Json(dados.get("carga")), "uid": quem["id"],
+                     "codigo": novo_codigo(), "itens": Json(dados["itens"]) if dados.get("itens") else None,
                      "status": dados.get("status", "agendado"), "chegou_em": dados.get("chegou_em"),
                      "numpeds": dados.get("numpeds") or []})
         aid = cur.fetchone()["id"]
@@ -222,6 +300,27 @@ def criar(dados, quem, escolher_doca):
                     (aid, quem["id"], quem["nome"], "encaixe" if dados["origem"] == "encaixe" else "agendado",
                      dados.get("status", "agendado"), dados.get("texto")))
         return {"id": aid, "doca": doca}
+
+
+def remarcar(aid, novo, quem, escolher_doca, texto):
+    """Troca o horário (fornecedor pelo link, ou o recebimento arrastando na agenda) com a MESMA trava do
+    `criar`. → {'doca'} | None (não coube mais) | 'fechado' (já chegou, saiu ou foi cancelado)."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("ag:" + novo["codfilial"],))
+        cur.execute("SELECT status FROM ag_agendamento WHERE id = %s AND codfilial = %s FOR UPDATE", (aid, novo["codfilial"]))
+        r = cur.fetchone()
+        if not r or r["status"] not in ("agendado", "pendente", "nao_compareceu"):
+            return "fechado"
+        occ = ocupados(cur, novo["codfilial"], novo["inicio"], novo["fim"], aid)
+        doca = escolher_doca([(o["doca"], o["inicio"], o["fim"]) for o in occ])
+        if not doca:
+            return None
+        para = "agendado" if r["status"] == "nao_compareceu" else r["status"]
+        cur.execute("""UPDATE ag_agendamento SET dia = %s, inicio = %s, fim = %s, doca = %s, status = %s, atualizado_em = now()
+                        WHERE id = %s""", (novo["dia"], novo["inicio"], novo["fim"], doca, para, aid))
+        cur.execute("""INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, de_status, para_status, texto)
+                       VALUES (%s,%s,%s,'remarcado',%s,%s,%s)""", (aid, quem.get("id"), quem.get("nome"), r["status"], para, texto))
+        return {"doca": doca}
 
 
 def dia(codfilial, d):
@@ -292,7 +391,7 @@ def desfazer(aid, quem, janela_min=10):
         campo = {"chegou": "chegou_em", "doca": "doca_em", "descarregou": "descarregou_em", "liberar": "liberado_em",
                  "recusar": "recusado_em", "cancelar": "cancelado_em"}.get(e["tipo"])
         sets = ["status = %s", "atualizado_em = now()"] + ([f"{campo} = NULL"] if campo else [])
-        if e["tipo"] == "recusar":
+        if e["tipo"] in ("recusar", "cancelar"):
             sets.append("motivo = NULL")
         cur.execute(f"UPDATE ag_agendamento SET {', '.join(sets)} WHERE id = %s", (e["de_status"], aid))
         cur.execute("""INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, de_status, para_status, texto)
@@ -307,8 +406,8 @@ def marcar_nao_compareceu(ids):
         return
     with _conn() as c, c.cursor() as cur:
         cur.execute("UPDATE ag_agendamento SET status = 'nao_compareceu', atualizado_em = now() "
-                    "WHERE id = ANY(%s) AND status = 'agendado'", (list(ids),))
-        for i in ids:
+                    "WHERE id = ANY(%s) AND status IN ('agendado', 'pendente') RETURNING id", (list(ids),))
+        for (i,) in cur.fetchall():             # só quem mudou AGORA: duas telas abertas não gravam duas vezes
             cur.execute("""INSERT INTO ag_evento (agendamento_id, tipo, de_status, para_status, texto)
                            VALUES (%s, 'nao_veio', 'agendado', 'nao_compareceu', 'Automático: passou da tolerância sem chegar.')""", (i,))
 
@@ -328,3 +427,167 @@ def numpeds_agendados(codfilial, desde):
                         WHERE codfilial = %s AND dia >= %s AND status NOT IN ('cancelado','recusado','nao_compareceu')""",
                     (codfilial, desde))
         return {r[0] for r in cur.fetchall()}
+
+
+# ───────────────────────── fases 2 e 3: fornecedor, corte e nota ─────────────────────────
+def por_codigo(codigo):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT id FROM ag_agendamento WHERE codigo = %s", ((codigo or "").strip().upper(),))
+        r = cur.fetchone()
+    return r[0] if r else None
+
+
+def do_fornecedor(codfornecs, desde):
+    """Agendamentos dos fornecedores de quem acessa (lista vazia = nenhum, nunca todos)."""
+    cods = [int(x) for x in codfornecs or []]
+    if not cods:
+        return []
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"SELECT {', '.join(_COLS)} FROM ag_agendamento WHERE codfornec = ANY(%s) AND dia >= %s ORDER BY inicio DESC",
+                    (cods, desde))
+        return [_iso(r) for r in cur.fetchall()]
+
+
+def evento(aid, quem, tipo, texto):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, texto) VALUES (%s,%s,%s,%s,%s)",
+                    (aid, quem.get("id"), quem.get("nome"), tipo, texto))
+
+
+def corte_decidir(aid, aceitar, quem):
+    """Aceita a entrega menor (confirma o horário) ou pede para esperar completar (libera a doca). Uma vez só.
+    → status novo | None (já decidido) | 'tarde' (o caminhão já está aqui: não dá mais para pedir que espere)."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT status, corte_status FROM ag_agendamento WHERE id = %s FOR UPDATE", (aid,))
+        r = cur.fetchone()
+        if not r or r["corte_status"] != "pendente" or r["status"] in ("cancelado", "recusado"):
+            return None
+        if not aceitar and r["status"] not in ("pendente", "nao_compareceu"):
+            return "tarde"
+        para = ("agendado" if r["status"] == "pendente" else r["status"]) if aceitar else "cancelado"
+        cur.execute("""UPDATE ag_agendamento SET status = %s, corte_status = %s, corte_por = %s, corte_em = now(), atualizado_em = now(),
+                         motivo = CASE WHEN %s THEN motivo ELSE 'completar' END,
+                         cancelado_em = CASE WHEN %s THEN cancelado_em ELSE now() END WHERE id = %s""",
+                    (para, "aceito" if aceitar else "recusado", quem.get("nome"), aceitar, aceitar, aid))
+        cur.execute("""INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, de_status, para_status, texto)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                    (aid, quem.get("id"), quem.get("nome"), "corte", r["status"], para,
+                     "Entrega menor aceita: horário confirmado." if aceitar else "Entrega menor não aceita: esperar o pedido completo."))
+        return para
+
+
+def pendencias(desde, codcomprador=None, codfilial=None):
+    """O que pede decisão: corte esperando aceite e nota diferente que ninguém viu."""
+    filtros, args = ["dia >= %s"], [desde]
+    if codcomprador:
+        filtros.append("codcomprador = %s"); args.append(codcomprador)
+    if codfilial:
+        filtros.append("codfilial = %s"); args.append(codfilial)
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT {', '.join(_COLS)} FROM ag_agendamento WHERE {' AND '.join(filtros)}
+                          AND status NOT IN ('cancelado', 'recusado')
+                          AND (corte_status = 'pendente' OR (nota_situacao = 'diferente' AND nota_ciente_em IS NULL))
+                        ORDER BY inicio""", args)
+        return [_iso(r) for r in cur.fetchall()]
+
+
+def nota_ciente(aid, quem):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE ag_agendamento SET nota_ciente_em = now(), nota_ciente_por = %s
+                        WHERE id = %s AND nota_situacao = 'diferente' AND nota_ciente_em IS NULL""", (quem.get("nome"), aid))
+        if not cur.rowcount:
+            return False
+        cur.execute("INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, texto) VALUES (%s,%s,%s,'nota',%s)",
+                    (aid, quem.get("id"), quem.get("nome"), "Ciente da diferença entre a nota e o pedido."))
+        return True
+
+
+def notas(aid):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT chave, numero, emissao, valor::float AS valor, origem, itens, recebida_em FROM ag_nota "
+                    "WHERE agendamento_id = %s ORDER BY id", (aid,))
+        return [_iso(r) for r in cur.fetchall()]
+
+
+def nota_usada(chave, fora=None):
+    """Esta nota já está em OUTRO agendamento que ainda vale?"""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""SELECT n.agendamento_id FROM ag_nota n JOIN ag_agendamento a ON a.id = n.agendamento_id
+                        WHERE n.chave = %s AND a.id <> %s AND a.status = ANY(%s) LIMIT 1""", (chave, fora or 0, list(EM_PE)))
+        r = cur.fetchone()
+    return r[0] if r else None
+
+
+def chaves_usadas(desde):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""SELECT n.chave FROM ag_nota n JOIN ag_agendamento a ON a.id = n.agendamento_id
+                        WHERE a.dia >= %s AND a.status = ANY(%s)""", (desde, list(EM_PE)))
+        return {r[0] for r in cur.fetchall()}
+
+
+def nota_gravar(aid, nota, itens, origem):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO ag_nota (agendamento_id, chave, numero, emissao, valor, origem, itens) VALUES (%s,%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (agendamento_id, chave) DO NOTHING""",
+                    (aid, nota["chave"], nota["numero"], nota["emissao"], nota["valor"], origem, Json(itens)))
+        return cur.rowcount == 1
+
+
+def conferencia_gravar(aid, conf, texto, quem=None):
+    """Guarda o resultado da conferência. Mudou o resultado → o "ciente" antigo deixa de valer."""
+    quem = quem or {}
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE ag_agendamento SET nota_situacao = %s, conferencia = %s, nota_ciente_em = NULL, nota_ciente_por = NULL
+                        WHERE id = %s""", (conf["situacao"], Json(conf), aid))
+        cur.execute("INSERT INTO ag_evento (agendamento_id, usuario_id, usuario_nome, tipo, texto) VALUES (%s,%s,%s,'nota',%s)",
+                    (aid, quem.get("id"), quem.get("nome"), texto))
+
+
+def com_pedido(numped):
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"SELECT {', '.join(_COLS)} FROM ag_agendamento WHERE %s = ANY(numpeds) ORDER BY inicio", (int(numped),))
+        return [_iso(r) for r in cur.fetchall()]
+
+
+def sem_nota(codfilial, de, ate):
+    """Entregas com pedido e ainda sem nota — o que a leitura do ERP tenta completar."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""SELECT {', '.join(_COLS)} FROM ag_agendamento WHERE codfilial = %s AND dia BETWEEN %s AND %s
+                          AND nota_situacao IS NULL AND cardinality(numpeds) > 0
+                          AND status IN ('pendente', 'agendado', 'chegou', 'na_doca') ORDER BY inicio""", (codfilial, de, ate))
+        return [_iso(r) for r in cur.fetchall()]
+
+
+def link(codfornec):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT versao, ativo, ultimo_acesso FROM ag_link WHERE codfornec = %s", (codfornec,))
+        r = cur.fetchone()
+    return {"versao": r[0], "ativo": r[1], "ultimo_acesso": _iso({"u": r[2]})["u"]} if r else None
+
+
+def link_ativar(codfornec, quem, novo=False):
+    """Liga o link do fornecedor; `novo` troca a versão (o link que está na rua deixa de abrir). → versão."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""INSERT INTO ag_link (codfornec, atualizado_por) VALUES (%s, %s)
+                       ON CONFLICT (codfornec) DO UPDATE SET ativo = true, atualizado_em = now(), atualizado_por = EXCLUDED.atualizado_por,
+                         versao = ag_link.versao + CASE WHEN %s OR NOT ag_link.ativo THEN 1 ELSE 0 END
+                       RETURNING versao""", (codfornec, quem.get("nome"), bool(novo)))
+        return cur.fetchone()[0]
+
+
+def link_desligar(codfornec, quem):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE ag_link SET ativo = false, atualizado_em = now(), atualizado_por = %s WHERE codfornec = %s", (quem.get("nome"), codfornec))
+        return cur.rowcount == 1
+
+
+def link_acessado(codfornec):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE ag_link SET ultimo_acesso = now() WHERE codfornec = %s", (codfornec,))
+
+
+def esquecer_placas(antes_de):
+    """LGPD: a placa é dado do motorista e só serve no dia. As horas e os números da entrega ficam."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("UPDATE ag_agendamento SET placa = NULL WHERE placa IS NOT NULL AND dia < %s", (antes_de,))
+        return cur.rowcount

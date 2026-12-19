@@ -107,11 +107,6 @@ def semear(hoje, comps, produtos, login, gestor, alcadas):
     from portal import store as PS
     PS.garantir()
     store.garantir()
-    with store._conn() as c, c.cursor() as cur:
-        cur.execute("SELECT count(*) FROM neg_cotacao")
-        if cur.fetchone()[0]:
-            contato(None)
-            return 0, 0, 0
     merc, perec = comps[0], comps[3]
 
     def grandes(cod, n):
@@ -119,6 +114,15 @@ def semear(hoje, comps, produtos, login, gestor, alcadas):
         return [(k, v["fornecedor"], v["itens"]) for k, v in L]
 
     A, B, C, D = grandes(merc[0], 4)                           # A = o fornecedor do contato do portal
+    if "agendamento" in [m.strip() for m in os.getenv("MODULOS", "").split(",")]:
+        # ANTES de sair pela base já semeada: a agenda de exemplo é refeita a cada implantação, e estas entregas são dela
+        with store._conn() as c, c.cursor() as cur:
+            print(f"  entregas a marcar: {entregas(cur, hoje, [A, B], [C, D], merc[0])} pedido(s) em aberto")
+    with store._conn() as c, c.cursor() as cur:
+        cur.execute("SELECT count(*) FROM neg_cotacao")
+        if cur.fetchone()[0]:
+            contato(None)
+            return 0, 0, 0
     X, Y, Z = grandes(perec[0], 3)
     uid_m, uid_p = login.get(merc[0], (None,))[0], login.get(perec[0], (None,))[0]
     dia = lambda n: hoje + timedelta(days=n)                    # noqa: E731
@@ -229,6 +233,57 @@ def semear(hoje, comps, produtos, login, gestor, alcadas):
                     (json.dumps({"3": "Av. Central, 500, Centro, Vitória - ES", "5": "Av. Beira-Mar, 1200, Praia, Vitória - ES"}),))
     store.config_set(CHAVE, {"cotacoes": cots, "ofertas": [o for o, _c in ofs], "contato": ct, "ancora": hoje.isoformat()}, None)
     return len(cots), len(peds), len(ofs)
+
+
+# ───── entregas a marcar (Agendamento, fases 2 a 4) ─────
+PED_BASE = 950300                     # pedidos de exemplo: longe dos do gerador e dos das negociações (950000 e 950100)
+
+
+def _ddl_notas(cur):
+    """Base montada antes destas tabelas existirem: o trecho do schema.sql é a fonte única."""
+    from pathlib import Path
+    sql = (Path(__file__).resolve().parent / "schema.sql").read_text(encoding="utf-8")
+    cur.execute(sql[sql.index("CREATE TABLE IF NOT EXISTS nfe_recebida ("):])
+
+
+def entregas(cur, hoje, forns, outros, comprador):
+    """Pedidos em aberto do fornecedor do portal (para marcar ao vivo) e a nota que o ERP "já baixou" do primeiro, com
+    uma diferença; mais dois pedidos de outros fornecedores, que viram a entrega menor e a nota diferente. → nº de pedidos."""
+    from agendamento import core as AC, demo, routes as AR, store as AS
+    cur.execute(AS.DDL)
+    _ddl_notas(cur)
+    cur.execute("DELETE FROM pcitem WHERE numped BETWEEN %s AND %s", (PED_BASE, PED_BASE + 99))
+    cur.execute("DELETE FROM pcpedido WHERE numped BETWEEN %s AND %s", (PED_BASE, PED_BASE + 99))
+    cur.execute("DELETE FROM nfe_recebida_item; DELETE FROM nfe_recebida")
+    peds = []
+    for k, (cod, nome, itens, filial, dias) in enumerate(
+            [(*outros[0][:2], outros[0][2][:5], "3", 2), (*outros[1][:2], outros[1][2][:4], "3", 3),
+             (*forns[0][:2], forns[0][2][:4], "3", 3), (*forns[0][:2], forns[0][2][4:6], "3", 5), (*forns[1][:2], forns[1][2][:3], "5", 4)]):
+        num = PED_BASE + k + 1
+        linhas = [{"codprod": p["codprod"], "descricao": p["descricao"], "qtunitcx": p["qtunitcx"],
+                   "qt": p["qtunitcx"] * max(2, round(900 / (p["custo"] * p["qtunitcx"]))), "custo": p["custo"]} for p in itens]
+        total = round(sum(i["qt"] * i["custo"] for i in linhas), 2)
+        cur.execute("""INSERT INTO pcpedido (numped, dtemissao, codfilial, codfornec, codcomprador, vltotal, vlentregue, dtvenc, dtentradaestoque,
+                         dtprevent) VALUES (%s,%s,%s,%s,%s,%s,0,%s,NULL,%s)""",
+                    (num, hoje - timedelta(days=3), filial, cod, comprador, total, hoje + timedelta(days=28), hoje + timedelta(days=dias)))
+        for i in linhas:
+            cur.execute("INSERT INTO pcitem (numped, codprod, qtpedida, qtentregue, periipi, vlipi, percst, vlst) VALUES (%s,%s,%s,0,0,0,0,0)",
+                        (num, i["codprod"], i["qt"]))
+        peds.append({"numped": num, "codfornec": cod, "fornecedor": nome, "codfilial": filial, "itens": linhas, "total": total})
+    meu = peds[2]                                                  # a nota do 1º pedido do contato: um produto com uma caixa a mais
+    cur.execute("SELECT regexp_replace(coalesce(cgc, ''), '\\D', '', 'g') FROM pcfornec WHERE codfornec = %s", (meu["codfornec"],))
+    chave = "32" + "1" * 33 + str(meu["numped"]).zfill(9)
+    cur.execute("INSERT INTO nfe_recebida VALUES (%s,'20871',%s,%s,%s,%s)", (chave, hoje, cur.fetchone()[0], meu["total"], [meu["numped"]]))
+    for n, i in enumerate(meu["itens"], 1):
+        qt = i["qt"] + (i["qtunitcx"] if n == 1 else 0)
+        cur.execute("INSERT INTO nfe_recebida_item VALUES (%s,%s,%s,NULL,NULL,%s,'UN',%s,'UN',%s,%s)",
+                    (chave, n, i["codprod"], i["descricao"], qt, qt, round(qt * i["custo"], 2)))
+    cur.execute("SELECT codfilial, docas, horarios FROM ag_local WHERE ativo ORDER BY codfilial")
+    locais = [{"codfilial": r[0], "docas": r[1], "horarios": r[2]} for r in cur.fetchall()]
+    if locais:
+        agora = AC.agora_brt()
+        demo.destaques(cur, locais, AR._regras(), agora.date(), agora, peds, [(f[0], f[1]) for f in forns], comprador)
+    return len(peds)
 
 
 def contato(forns):

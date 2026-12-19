@@ -357,6 +357,7 @@
         ${p.situacao === 'aguardando' ? '<div class="muted neg-mini">O pedido costuma cair até 15 dias depois de fechar.</div>' : ''}
         ${(p.divergencias || []).length ? `<ul class="neg-dif">${p.divergencias.map(d => `<li>${d.descricao ? '<b>' + esc(d.descricao) + '</b>: ' : ''}${esc(d.texto)}${d.valor > 0 ? ` <span class="neg-ruim">(${R0(d.valor)})</span>` : ''}</li>`).join('')}</ul>` : ''}
         ${p.outros_produtos ? `<div class="muted neg-mini">O pedido tem mais ${p.outros_produtos} produto(s) que não estavam nesta negociação (normal: não entram na conferência).</div>` : ''}
+        ${(j.cortes || []).length ? `<ul class="neg-dif">${j.cortes.map(x => `<li><b>${esc(x.descricao)}</b>: entrega menor aceita por ${esc(x.por || '—')} em ${dataBR(x.dia)} (${int(x.qt_vai)} de ${int(x.qt_aberta)} un)</li>`).join('')}</ul>` : ''}
         ${p.numped && !p.preco_conferido ? '<div class="muted neg-mini">Preço não conferível: o item do pedido no ERP não traz o preço unitário e o pedido não tem exatamente os produtos negociados.</div>' : ''}
         ${p.numped && p.estado !== 'confirmado' ? botoes('pedido', p.numped, p.estado) : (p.numped ? botoes('pedido', p.numped, 'confirmado') : '')}
       </div>
@@ -521,6 +522,7 @@
           <div><span class="neg-lbl">Fornecedor</span><b>${esc(d.fornecedor.fornecedor)}</b>${F.id ? '' : ' <a href="#" id="nf-trocar" class="neg-mini">trocar</a>'}</div>
           <div><span class="neg-lbl">Comprador</span>${c.papel === 'gestor' ? `<select id="nf-comp" class="fb-control"></select>` : `<b>${esc(c.comprador_nome || '—')}</b>`}</div>
           <div><span class="neg-lbl">Prazo de entrega</span><b class="${d.prazo && d.prazo.atraso ? 'neg-ruim' : ''}">${esc(d.prazo ? d.prazo.texto : '—')}</b></div>
+          ${d.entrega ? `<div title="${esc((d.entrega.conta || []).map(c => c.rotulo + ': ' + c.detalhe).join('\n'))}"><span class="neg-lbl">Nota de entrega</span><b class="${d.entrega.faixa === 'ruim' ? 'neg-ruim' : d.entrega.faixa === 'boa' ? 'neg-bom' : ''}">${d.entrega.nota == null ? 'poucas entregas' : d.entrega.nota + ' de 100'}${d.entrega.faltas ? ` · faltou ${d.entrega.faltas} de ${d.entrega.entregas}` : ''}</b></div>` : ''}
         </div>
         <div class="neg-campos">
           <div><span class="neg-lbl">Tipo</span><div class="chips">${Object.entries(c.tipos).map(([k, r]) => `<span class="chip ${F.tipo === k ? 'on' : ''}" data-tipo="${k}">${esc(r)}</span>`).join('')}</div></div>
@@ -859,7 +861,7 @@
       <div class="neg-duas">
         <div class="panel"><h3>${gestor ? 'Precisa de você' : 'Precisa de atenção'} <span class="muted">${p.precisa.length || ''}</span></h3>
           ${p.precisa.length ? `<div class="neg-precisa">${p.precisa.map((x, i) => `<div class="neg-pr t-${x.tipo}" data-i="${i}" tabindex="0">
-              <div><b>${esc(x.titulo)}</b><div class="neg-sub">${esc(x.texto)}</div></div><b class="num">${x.tipo === 'dia_lotado' ? '' : R0(x.valor)}</b></div>`).join('')}</div>`
+              <div><b>${esc(x.titulo)}</b><div class="neg-sub">${esc(x.texto)}</div></div><b class="num">${x.tipo === 'dia_lotado' || x.valor == null ? '' : R0(x.valor)}</b></div>`).join('')}</div>`
             : '<div class="muted neg-mini">Nada parado: nenhuma decisão pendente.</div>'}</div>
         ${comprador ? listaCurta('Liberadas para fechar', NEG.lista.filter(n => n.status === 'liberada'), 'Nenhuma liberada esperando você.')
           : `<div class="panel"><h3>Por comprador</h3>${p.compradores.map(x => `<div class="neg-comp-l">
@@ -892,6 +894,7 @@
       const ir = () => {
         if (it.tipo === 'cotacao_aval') { abrirCotacao(it.cotacao_id); }
         else if (it.tipo === 'oferta') { abrirOferta(it.oferta_id); }
+        else if (it.tipo === 'entrega') { abrirEntrega(it.entrega_id); }
         else if (it.tipo === 'dia_lotado') { NEG.diaSel = { filial: it.filial, data: it.data }; pintarEntregas(c, gestor); const pe = $('#neg-entregas'); if (pe) pe.scrollIntoView({ behavior: 'smooth' }); }
         else if (it.tipo === 'orcamento') { NEG.filtro = { sit: 'andamento', comp: (p.compradores.find(c2 => c2.codcomprador === it.codcomprador) || {}).comprador || '', q: '' }; S.view = 'neg_lista'; render(); }
         else abrirDetalhe(it.id);
@@ -914,7 +917,7 @@
     if (!j.disponivel) { box.innerHTML = '<h3>Entregas previstas</h3><div class="muted neg-mini">Indisponível agora: sem os pedidos em aberto do ERP a agenda mentiria.</div>'; return; }
     const sel = NEG.diaSel && j.filiais.some(f => f.codfilial === NEG.diaSel.filial) ? NEG.diaSel : null;
     const cor = d => d.sem_recebimento ? 'e-fechado' : d.lotado ? 'e-lotado' : d.cheio ? 'e-cheio' : d.entregas ? 'e-ok' : 'e-vazio';
-    const linhas = j.filiais.map(f => `<div class="neg-ent-l"><div class="neg-ent-nome"><b>${esc(f.nome)}</b><div class="neg-sub">${f.capacidade ? f.capacidade + ' entregas/dia' : 'sem limite definido'}</div></div>
+    const linhas = j.filiais.map(f => `<div class="neg-ent-l"><div class="neg-ent-nome"><b>${esc(f.nome)}</b><div class="neg-sub">${f.capacidade ? (f.do_agendamento ? 'até ' : '') + f.capacidade + ' entregas/dia' : 'sem limite definido'}</div></div>
       <div class="neg-ent-dias">${f.dias.map(d => `<button class="neg-ent-d ${cor(d)} ${sel && sel.filial === f.codfilial && sel.data === d.data ? 'sel' : ''}" data-f="${esc(f.codfilial)}" data-d="${d.data}"
           title="${d.dia_semana} ${dataBR(d.data)}: ${d.sem_recebimento ? 'não recebe' : d.entregas + ' entregas' + (f.capacidade ? ', capacidade ' + f.capacidade : '') + (d.em_negociacao ? ' (' + d.em_negociacao + ' em negociação)' : '')}">
           <span class="neg-ent-ds">${d.dia_semana}</span><span class="neg-ent-dd">${d.data.slice(8, 10)}</span><b>${d.sem_recebimento ? '–' : d.entregas}</b></button>`).join('')}</div></div>`).join('');
@@ -922,18 +925,18 @@
     if (sel) {
       const f = j.filiais.find(x => x.codfilial === sel.filial), d = f && f.dias.find(x => x.data === sel.data);
       if (d) det = `<div class="neg-ent-det"><div class="d-sec">${esc(f.nome)} · ${d.dia_semana} ${dataBR(d.data)} · ${d.entregas} ${d.entregas === 1 ? 'entrega' : 'entregas'}${f.capacidade ? ', capacidade ' + f.capacidade : ''}${d.lotado ? ' · acima da capacidade' : ''}</div>
-        ${d.lista.length ? `<table class="neg-tab-res"><tbody>${d.lista.map(e => `<tr ${e.origem !== 'pedido' ? `class="neg-linha" data-id="${e.ref}" tabindex="0"` : ''}><td>${esc(e.fornecedor || '—')}</td>
-          <td class="muted">${e.origem === 'pedido' ? 'pedido nº ' + e.ref + (e.estimada ? ' · data estimada pelo prazo' : '') : 'negociação nº ' + e.ref + ' · ' + ORIGEM[e.origem]}</td>
+        ${d.lista.length ? `<table class="neg-tab-res"><tbody>${d.lista.map(e => `<tr ${['pedido', 'agendado'].includes(e.origem) ? '' : `class="neg-linha" data-id="${e.ref}" tabindex="0"`}><td>${esc(e.fornecedor || '—')}</td>
+          <td class="muted">${e.origem === 'agendado' ? 'horário marcado: ' + esc(e.hora) : e.origem === 'pedido' ? 'pedido nº ' + e.ref + (e.estimada ? ' · data estimada pelo prazo' : '') : 'negociação nº ' + e.ref + ' · ' + ORIGEM[e.origem]}</td>
           <td class="r num">${e.valor != null ? R0(e.valor) : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted neg-mini">Nenhuma entrega prevista.</div>'}</div>`;
     }
     const at = j.atrasados;
-    box.innerHTML = `<h3>Entregas previstas nos próximos 14 dias <span class="muted neg-mini">pedidos em aberto no ERP + fechadas sem pedido + em negociação · um fornecedor no dia = 1 entrega</span></h3>
+    box.innerHTML = `<h3>Entregas previstas nos próximos 14 dias <span class="muted neg-mini">${j.filiais.some(f => f.do_agendamento) ? 'horários marcados + ' : ''}pedidos em aberto no ERP + fechadas sem pedido + em negociação · um fornecedor no dia = 1 entrega</span></h3>
       <div class="neg-ent">${linhas}</div>
       <div class="neg-leg neg-ent-leg"><span><i class="e-ok"></i>com vaga</span><span><i class="e-cheio"></i>no limite</span><span><i class="e-lotado"></i>acima da capacidade</span><span><i class="e-fechado"></i>não recebe</span>
         ${at.n ? `<span class="neg-ruim">${at.n} ${at.n === 1 ? 'pedido atrasado' : 'pedidos atrasados'} até 30 dias (sem dia: pode chegar a qualquer hora)</span>` : ''}
         ${at.esquecidos ? `<span class="muted" title="Previsão vencida há mais de 30 dias: quase sempre pedido que ficou aberto no ERP sem ter sido cancelado">${at.esquecidos} em aberto no ERP há mais de 30 dias da previsão: conferir se ainda valem</span>` : ''}</div>
       ${det}
-      ${gestor ? capacidadeEditavel(c, j) : ''}`;
+      ${!gestor ? '' : j.filiais.every(f => f.do_agendamento) ? '<div class="muted neg-mini" style="margin-top:10px">Quantas entregas cabem e os dias de recebimento vêm do Agendamento (docas e horários de cada loja).</div>' : capacidadeEditavel(c, j)}`;
     box.querySelectorAll('.neg-ent-d').forEach(b => b.onclick = () => {
       NEG.diaSel = sel && sel.filial === b.dataset.f && sel.data === b.dataset.d ? null : { filial: b.dataset.f, data: b.dataset.d };
       pintarEntregas(c, gestor);
@@ -1054,6 +1057,32 @@
       pintarContatos(c);
       el.querySelectorAll('[data-cot]').forEach(tr => { tr.onclick = () => abrirCotacao(+tr.dataset.cot); tr.onkeydown = e => { if (e.key === 'Enter') abrirCotacao(+tr.dataset.cot); }; });
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as cotações (${esc(e.message)}).</div>`; }
+  }
+
+  // ═════════════ ENTREGA MARCADA que pede decisão (só com o Agendamento ligado): 1 clique, daqui mesmo ═════════════
+  async function abrirEntrega(id) {
+    telaCot(LOADER);
+    const volta = () => { fecharCot(); renderPainel(); };
+    let e;
+    try { e = (await getJSON('/negociacao/api/entregas/' + id)).entrega; }
+    catch (x) { telaCot(`<div class="empty">${esc(x.message)}</div><div class="neg-rodape"><button class="btn" id="en-fechar">Fechar</button></div>`); $('#en-fechar').onclick = volta; return; }
+    const corte = e.corte_status === 'pendente', nota = e.nota === 'diferente' && !e.ciente;
+    telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${esc(e.fornecedor)} ${corte ? 'quer entregar menos que o pedido' : 'mandou nota diferente do pedido'}</h2>
+        <div class="muted">Entrega marcada para ${dataBR(e.dia)} às ${horaCurta(e.inicio)}, ${esc(e.local)}${e.pedidos.length ? ' · pedido ' + e.pedidos.join(', ') : ''}${e.obs ? ' · “' + esc(e.obs) + '”' : ''}</div></div>
+        <button class="btn" id="en-fechar">✕ Fechar</button></div>
+      ${corte ? `<div class="panel"><h3>O que vai a menos</h3><div class="tbl-wrap"><table class="neg-tabela"><thead><tr><th>Produto</th><th class="r">Pedido</th><th class="r">Vai</th><th class="r">Falta</th></tr></thead><tbody>
+        ${e.cortes.map(i => `<tr><td>${esc(i.descricao)}</td><td class="r num">${int(i.qt_aberta)}</td><td class="r num">${int(i.qt_vai)}</td><td class="r num neg-ruim">${int(i.falta)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="muted neg-mini" style="margin-top:8px">${e.itens - e.cortes.length} de ${e.itens} produtos vão inteiros.</div></div>` : ''}
+      ${nota ? `<div class="panel"><h3>Diferenças ${e.impacto ? `<span class="muted">${R0(e.impacto)}</span>` : ''}</h3><ul class="neg-dif">${e.divergencias.map(d => `<li><b>${esc(d.descricao || '')}</b>: ${esc(d.texto)}${d.valor ? ` <span class="neg-ruim">(${R0(d.valor)})</span>` : ''}</li>`).join('')}</ul>
+        <div class="muted neg-mini">O fornecedor e o recebimento já foram avisados. A descarga não é bloqueada: combine com o fornecedor antes de o caminhão chegar.</div></div>` : ''}
+      ${corte || nota ? '' : '<div class="empty">Já resolvida.</div>'}
+      <div class="neg-rodape">${corte ? `${e.pode_esperar ? '<button class="btn" data-en="completar" title="Libera o horário; o fornecedor marca de novo quando tiver tudo">Esperar completar</button>' : ''}<button class="btn primary" data-en="aceitar">Aceitar a entrega menor</button>` : nota ? '<button class="btn primary" data-en="ciente">Estou ciente</button>' : ''}</div>`);
+    $('#en-fechar').onclick = volta;
+    document.querySelectorAll('[data-en]').forEach(b => b.onclick = async () => {
+      document.querySelectorAll('[data-en]').forEach(x => { x.disabled = true; });
+      try { await enviar(`/negociacao/api/entregas/${id}/${b.dataset.en}`, {}); toast({ aceitar: 'Aceita: horário confirmado ✓', completar: 'O fornecedor vai marcar de novo ✓', ciente: 'Anotado ✓' }[b.dataset.en]); volta(); }
+      catch (x) { toast(x.message, true); abrirEntrega(id); }
+    });
   }
 
   // ═════════════════════════ OPORTUNIDADES (o lote que o fornecedor oferece pelo portal) ═════════════════════════

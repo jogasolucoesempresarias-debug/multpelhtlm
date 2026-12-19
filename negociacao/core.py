@@ -836,32 +836,55 @@ def entregas_previstas(cab, forn_map, fechadas_sem_pedido, abertas, hoje, previs
     return eventos, atrasados
 
 
+def cap_do_dia(capacidade, filial, dia):
+    """Entregas que a filial recebe NESTE dia. Um número vale para todo dia; com o Agendamento ligado vem a lista de
+    seg a dom (docas × horário), que muda no sábado. 0 = sem limite."""
+    v = (capacidade or {}).get(str(filial))
+    return _n(v[dia.weekday()] if isinstance(v, (list, tuple)) else v)
+
+
+def nao_recebe(sem_recebimento, filial, dia):
+    """Dias fechados: uma lista para a casa toda ou, com o Agendamento ligado, {filial: [dias]}."""
+    s = SEM_RECEBIMENTO_PADRAO if sem_recebimento is None else sem_recebimento
+    return dia.weekday() in set((s.get(str(filial)) or []) if isinstance(s, dict) else s)
+
+
+def com_horario_marcado(eventos, atrasados, agendados, valor_por_pedido):
+    """Troca a PREVISÃO do pedido pelo horário que o fornecedor marcou (o pedido não conta duas vezes). `agendados`:
+    [{id, filial, data, hora, codfornec, fornecedor, numpeds, codcomprador}]."""
+    marcados = {n for a in agendados for n in a["numpeds"]}
+    ev = [e for e in eventos if not (e["origem"] == "pedido" and e["ref"] in marcados)]
+    ev += [{"data": a["data"], "filial": a["filial"], "codfornec": a["codfornec"], "fornecedor": a["fornecedor"], "origem": "agendado",
+            "ref": a["id"], "hora": a["hora"], "valor": round(sum(valor_por_pedido.get(n, 0) for n in a["numpeds"]), 2) or None,
+            "estimada": False, "codcomprador": a.get("codcomprador")} for a in agendados]
+    return ev, [e for e in atrasados if e["ref"] not in marcados]
+
+
 def _ocupacao(evs):
     """Entregas do dia = fornecedores distintos; "certas" se ao menos um evento do fornecedor é pedido/fechada."""
     por_forn = {}
     for e in evs:
         por_forn.setdefault(e["codfornec"], set()).add(e["origem"])
-    certas = sum(1 for o in por_forn.values() if o & {"pedido", "fechada"})
+    certas = sum(1 for o in por_forn.values() if o & {"pedido", "fechada", "agendado"})
     return {"entregas": len(por_forn), "certas": certas, "em_negociacao": len(por_forn) - certas}
 
 
 def agenda(eventos, filiais, capacidade, sem_recebimento, hoje, dias=14):
     """{filial: [{data, dia_semana, entregas, certas, em_negociacao, capacidade, lotado, sem_recebimento}]}.
     Capacidade ausente ou 0 = sem limite (nunca lota)."""
-    capacidade, fechado = capacidade or {}, set(sem_recebimento if sem_recebimento is not None else SEM_RECEBIMENTO_PADRAO)
     por = {}
     for e in eventos:
         por.setdefault((e["filial"], e["data"]), []).append(e)
     out = {}
     for f in filiais:
-        cap = _n(capacidade.get(str(f)))
         linha = []
         for i in range(dias):
             d = hoje + timedelta(days=i)
+            cap = cap_do_dia(capacidade, f, d)
             oc = _ocupacao(por.get((str(f), d.isoformat()), []))
             linha.append({"data": d.isoformat(), "dia_semana": DIAS_SEMANA[d.weekday()], **oc,
                           "capacidade": cap or None, "lotado": bool(cap) and oc["entregas"] > cap,
-                          "cheio": bool(cap) and oc["entregas"] >= cap, "sem_recebimento": d.weekday() in fechado})
+                          "cheio": bool(cap) and oc["entregas"] >= cap, "sem_recebimento": nao_recebe(sem_recebimento, f, d)})
         out[str(f)] = linha
     return out
 
@@ -872,15 +895,13 @@ def checar_dia(eventos, filial, data, codfornec, capacidade, sem_recebimento, ho
     `ja_vem`: o fornecedor já tem entrega nesse dia e lugar — vem no mesmo caminhão, não ocupa vaga.
     `excluir`: a própria negociação (ao editar) não conta contra ela mesma."""
     filial, codfornec = str(filial), _n(codfornec)
-    cap = _n((capacidade or {}).get(filial))
-    fechado = set(sem_recebimento if sem_recebimento is not None else SEM_RECEBIMENTO_PADRAO)
     evs = [e for e in eventos if e["filial"] == filial and not (excluir and e["origem"] != "pedido" and e["ref"] == excluir)]
 
     def situacao(d):
         do_dia = [e for e in evs if e["data"] == d.isoformat()]
         ja = any(e["codfornec"] == codfornec for e in do_dia)
-        n = len({e["codfornec"] for e in do_dia})
-        if d.weekday() in fechado:
+        n, cap = len({e["codfornec"] for e in do_dia}), cap_do_dia(capacidade, filial, d)
+        if nao_recebe(sem_recebimento, filial, d):
             return "sem_recebimento", n, ja
         if cap and not ja and n >= cap:
             return "lotado", n, ja
@@ -890,7 +911,7 @@ def checar_dia(eventos, filial, data, codfornec, capacidade, sem_recebimento, ho
     if not d:
         return {"ok": True}
     motivo, n, ja = situacao(d)
-    out = {"ok": motivo is None, "motivo": motivo, "entregas": n, "capacidade": cap or None, "ja_vem": ja,
+    out = {"ok": motivo is None, "motivo": motivo, "entregas": n, "capacidade": cap_do_dia(capacidade, filial, d) or None, "ja_vem": ja,
            "dia_semana": DIAS_SEMANA[d.weekday()]}
     if motivo:
         x = max(d, hoje)

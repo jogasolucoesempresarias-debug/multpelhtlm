@@ -7,3 +7,4 @@ O `server.py` registra o blueprint e anexa a guarda de login + área; este pacot
 `server` (mesma regra do `estoque/` e da `negociacao/`).
 """
 from .routes import bp, ligado  # noqa: F401
+from .externo import bp_externo  # noqa: F401  (link do fornecedor; também pendura as entregas no portal)

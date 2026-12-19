@@ -1003,7 +1003,7 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
   idêntico (gate `tests/test_demo_mercado.py`). Imagem pelo código do commit (`sha-…`), nunca
   `:latest` nem `:teste`.
 
-## 🚚 Módulo Agendamento de recebimento — **opcional, por instância** (em construção, branch `feat/agendamento`)
+## 🚚 Módulo Agendamento de recebimento — **opcional, por instância**
 
 O fornecedor marca o horário de entrega num link, o mercado sabe antes quem vem e com o quê, e a
 portaria registra o dia. Plano completo fora do repositório (público): `JOGA-Negociacao/PLANO-AGENDAMENTO.md`.
@@ -1044,13 +1044,42 @@ portaria registra o dia. Plano completo fora do repositório (público): `JOGA-N
     vezes (o reenvio de um toque que já entrou não é erro).
   - Passou da tolerância sem chegar → **"não compareceu" automático** (ao abrir o dia); quem chega
     atrasado ainda entra.
-  - **Fornecedores:** por fornecedor, % pontual, faltas, recusas, espera e tempo de doca × previsto
-    (a nota de 0 a 100 é a fase 4).
   - **Demo:** `DEMO_AGENDA=1` + banco com "demo" no nome → `agendamento/demo.py` gera 45 dias de
     histórico (fornecedores pontuais, que atrasam e que faltam), os próximos 6 dias e o **dia de hoje
     coerente com a hora em que se abre a tela** (refeito no máximo a cada 30 min enquanto ninguém
     mexeu no dia). O `--avancar` diário desloca a agenda junto com o resto.
   - Gate: `tests/test_agendamento_fase1.py`.
+- **Fase 2: o fornecedor marca.** Duas portas, a MESMA tela (`agendamento/entrega.html`) e as mesmas regras
+  (`servico.py`): o **link do fornecedor** `/entrega/<código>` (sem login, para o WhatsApp) e o **Portal**
+  `/fornecedor/entregas`. `externo.py` registra a API nas duas.
+  - O código do link é **assinado** com a `SECRET_KEY` (fornecedor + versão; `ag_link` só guarda a versão): é
+    sempre o mesmo, "gerar outro" ou desligar mata o anterior. ⚠️ Trocar a `SECRET_KEY` mata todos os links.
+  - Três passos: pedido em aberto → o que vai (tudo marcado) → carga e horário (só os que cabem, com a antecedência
+    mínima e sem usar a folga; `core.janelas_fornecedor`). O mesmo pedido não ganha dois horários.
+  - **Vai menos que o pedido** → status `pendente`: segura a doca e espera o comprador (aceitar confirma; "esperar
+    completar" cancela e libera). ⚠️ O porteiro não decide (`routes._pode_decidir`).
+  - **Passe do motorista** `/entrega/passe/<código>`: outra assinatura, só abre a própria entrega; QR com o
+    código curto, lido pela câmera na Portaria (`BarcodeDetector`; sem ele, digita-se o código).
+  - O recebimento arrasta o bloco na agenda (`/mover`) e o fornecedor do portal é avisado por e-mail.
+- **Fase 3: nota × confirmado, antes da doca.** `nfe.py` lê o XML (recusa DOCTYPE/ENTITY, 2 MB, só o resumo é
+  guardado) e liga os itens ao cadastro: o que o ERP já ligou → EAN → código do fabricante → descrição muito
+  parecida com o mesmo tamanho. Não reconheceu = "não reconhecido", nunca "produto a mais".
+  - A nota vem do anexo (link, portal ou recebimento) ou do banco do cliente: o **extrator** grava
+    `nfe_recebida` / `nfe_recebida_item` (contrato em `notas_erp.py`, DDL em `_seed_demo/schema.sql`), lidas a cada
+    20 min pelo agendador do app, ao abrir a agenda e logo que o fornecedor marca. Só avisa, não bloqueia.
+- **Fase 4: nota do fornecedor** (`core.nota_fornecedor`, conta aberta; critério sem dado sai e o peso se reparte;
+  menos de 3 entregas = sem nota), **régua do mercado** (espera de quem chegou no horário, por hora do dia) e o
+  **tempo de descarga medido** pela Portaria, para afinar a configuração.
+  - **Com a Negociação** (import preguiçoso, nenhum depende do outro para subir): a decisão do corte e da nota
+    aparece no "Precisa de você" e se resolve lá, sem a área Agendamento; a faixa de entregas usa os horários
+    marcados e a capacidade das docas por dia da semana (a configuração passa a ser uma só); a nota de entrega
+    aparece no registro; corte aceito aparece na conferência.
+- **Fase 5:** Portaria **sem internet** (`sw.js`, servido de `/agendamento/` por causa do alcance: rede primeiro,
+  guardado só se ela falhar, apagado quando a sessão termina), placa do motorista apagada depois de 180 dias e
+  `docs/MANUAL_AGENDAMENTO.md`.
+  - Gates: `tests/test_agendamento_fornecedor.py` e `tests/test_agendamento_negociacao.py`.
+- ⚠️ **Hora com fuso:** os `_iso` dos stores (negociacao, portal, agendamento) convertem para Brasília. O banco de
+  produção roda em UTC e as telas cortam o dia do texto: depois das 21h a data saía a do dia seguinte.
 - **Achado de passagem:** numa instância **sem Comercial**, a raiz `/` mandava todo mundo ao
   `/estoque/`, sem olhar a área da pessoa; agora segue o `destino_pos_login()` de quem está logado.
 - **Demo de mercado:** `MODULOS=compras,negociacao,agendamento`; o seed cria `recebimento@` (só o

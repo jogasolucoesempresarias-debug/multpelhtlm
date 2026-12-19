@@ -15,7 +15,7 @@ import hashlib
 import os
 import secrets
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import timedelta, timezone
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -84,10 +84,14 @@ def _conn():
         c.close()
 
 
+BRT = timezone(timedelta(hours=-3), "BRT")
+
+
 def _iso(row):
+    """Hora com fuso sai no horário de Brasília (o banco de produção roda em UTC)."""
     for k, v in list(row.items()):
         if hasattr(v, "isoformat"):
-            row[k] = v.isoformat()
+            row[k] = (v.astimezone(BRT) if getattr(v, "tzinfo", None) else v).isoformat()
     return row
 
 

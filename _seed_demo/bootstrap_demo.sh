@@ -43,6 +43,8 @@ if [ "${JA:-0}" -gt 1000 ]; then
     # Demo de SUPERMERCADO (DEMO_PERFIL=mercado): so Compras + Negociacao — usuarios de compras.
     if [ "${DEMO_PERFIL:-}" = "mercado" ]; then
         DEMO_SEED=1 python -X utf8 _seed_demo/seed_mercado_demo.py || echo "[bootstrap] usuarios do mercado falharam — o resto segue."
+        # os pedidos de exemplo foram refeitos: sem limpar, o app mostraria os antigos do cache por meia hora
+        python -X utf8 -c "import os, redis; redis.Redis(host=os.getenv('REDIS_HOST', 'localhost'), port=int(os.getenv('REDIS_PORT', '6379'))).flushall()" || true
     else
         DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios de demo falharam — o resto segue."
     fi

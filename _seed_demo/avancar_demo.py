@@ -49,6 +49,7 @@ TABELAS = {
     "pedido_entrada": ["dtentrada"],
     "pcverba": ["dtemissao", "dtvenc", "dtcancel"],
     "pcaplicverba": ["dtaplic", "dtestorno"],
+    "nfe_recebida": ["dtemissao"],
     "pcpedc": ["data"],
     "pcpedi": ["data"],
     # A série da aba Evolução mora no mesmo banco na demo e é ancorada no `max(dtsaida)`.

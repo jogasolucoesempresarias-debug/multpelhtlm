@@ -218,7 +218,7 @@ def test_so_agendamento_abre_o_portal_sem_nada_da_negociacao(app, client, entrar
     entrar("op-c@teste.local", codcomprador=COMP)
     v = _vendedor(app, client, portal)
     monkeypatch.setenv("MODULOS", "compras,agendamento")
-    assert v.get("/fornecedor/api/inicio").get_json()["secoes"] == {}
+    assert set(v.get("/fornecedor/api/inicio").get_json()["secoes"]) == {"agendamento"}
     for url in ("/fornecedor/api/produtos", "/fornecedor/api/cotacao/1/dados", "/fornecedor/api/pedidos/1.pdf"):
         assert v.get(url).status_code == 404, url
     assert v.post("/fornecedor/api/ofertas", json=_oferta(erp._todas_filiais()[0])).status_code == 404

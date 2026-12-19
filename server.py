@@ -75,7 +75,7 @@ def _sessao_expira():
     trabalhando não é deslogado, quem esqueceu o navegador aberto perde a sessão."""
     # A página pública da cotação e o Portal do Fornecedor (sem login do app) não criam sessão
     # do app nem gravam o cookie dela: o portal tem a sessão própria (portal/routes.py).
-    if request.path.startswith(('/cotacao/', '/fornecedor/')) or request.path == '/fornecedor':
+    if request.path.startswith(('/cotacao/', '/fornecedor/', '/entrega/')) or request.path == '/fornecedor':
         return
     session.permanent = True
 
@@ -368,9 +368,9 @@ if negociacao_bp is not None:
 # recebimento/portaria, que não deve ver estoque nem orçamento. Mesma política da Negociação:
 # registrado sempre, a guarda do módulo responde 404 quando desligado, import tolerante a falha.
 try:
-    from agendamento import bp as agendamento_bp
+    from agendamento import bp as agendamento_bp, bp_externo as entrega_bp
 except Exception as _e_ag:                                         # noqa: BLE001
-    agendamento_bp = None
+    agendamento_bp = entrega_bp = None
     print(f"[MODULOS] Agendamento indisponível ({_e_ag}) — /agendamento responde 404.")
 
 
@@ -389,6 +389,8 @@ def _guard_agendamento():
 if agendamento_bp is not None:
     agendamento_bp.before_request(_guard_agendamento)
     app.register_blueprint(agendamento_bp)
+    # /entrega/<código>: o fornecedor marca a entrega pelo link, sem login. Guarda própria (agendamento/externo.py).
+    app.register_blueprint(entrega_bp)
 
 # ── Portal do Fornecedor (/fornecedor) — compartilhado pela Negociação e pelo Agendamento ──
 # SEM a guarda de login do app, de propósito: o vendedor entra pelo e-mail e tem sessão própria;
@@ -450,7 +452,7 @@ def _guard_comercial():
     # /agendamento é módulo próprio da tela inicial: guarda no blueprint dele (módulo + login + área).
     # /fornecedor é o Portal do Fornecedor: guarda e sessão próprias (portal/routes.py).
     if (_rota_neutra(p) or p.startswith('/static/') or p == '/fornecedor'
-            or p.startswith(('/estoque', '/negociacao', '/cotacao/', '/agendamento', '/fornecedor/'))):
+            or p.startswith(('/estoque', '/negociacao', '/cotacao/', '/agendamento', '/fornecedor/', '/entrega/'))):
         return
 
     # 1) Módulo não contratado nesta instância
@@ -11971,6 +11973,21 @@ def _avancar_demo():
         print(f"[DEMO] avancar_demo falhou: {e}")
 
 
+def _ler_notas_agendamento():
+    """Agendamento: procura no banco do cliente as notas das próximas entregas, para a diferença aparecer ANTES de o
+    caminhão chegar, mesmo sem ninguém com a tela aberta. Só onde o módulo está ligado."""
+    if 'agendamento' not in MODULOS or agendamento_bp is None:
+        return
+    try:
+        from agendamento import routes as AR, servico, store as AS
+        if AS.garantir():
+            for loc in AR._locais(AR._regras()):
+                if loc['configurado'] and loc['ativo']:
+                    servico.ler_notas_do_erp(loc['codfilial'])
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[agendamento] leitura das notas falhou: {e}")
+
+
 def _start_scheduler():
     """Inicia APScheduler in-process. Roda a cada 5min. Idempotente."""
     global _scheduler
@@ -12006,6 +12023,8 @@ def _start_scheduler():
         # Demo: avanca a base sintetica ate hoje. 4h05 — bem antes da janela da foto, para que a
         # foto do dia ja saia sobre a base atualizada (senao a serie da Evolucao fica um dia atras).
         _scheduler.add_job(_avancar_demo, 'cron', hour=4, minute=5, id='demo_avancar')
+        if 'agendamento' in MODULOS:
+            _scheduler.add_job(_ler_notas_agendamento, 'cron', minute='*/20', id='agendamento_notas')
         _scheduler.start()
         status = 'ATIVO' if CRON_HABILITADO else 'aguardando CRON_HABILITADO=true'
         print(f"[CRON] Scheduler iniciado ({status})")

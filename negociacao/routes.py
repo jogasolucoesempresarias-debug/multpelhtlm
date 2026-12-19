@@ -216,6 +216,7 @@ def api_fornecedor(codfornec):
     cc = int(EC._n(forn.get("CODCOMPRADOR"))) or None
     prazo_cad = int(EC._n(forn.get("PRAZOENTREGA"))) or None
     return jsonify({
+        "entrega": _nota_de_entrega(codfornec),
         "prazo": core.prazo_fornecedor(lead, prazo_cad),
         "filial_sugerida": _filial_do_ultimo_pedido(codfornec),
         "ok": True,
@@ -597,6 +598,7 @@ def api_painel():
     if novas:                                                     # lote oferecido pelo fornecedor (fase E)
         precisa += [_pendencia_oferta(o) for o in novas]
         precisa.sort(key=lambda x: -(x.get("valor") or 0))
+    precisa = _pendencias_entrega(q) + precisa                    # o caminhão tem hora para chegar: vem antes do valor
     ini, fim, rotulo = core.periodo(request.args.get("periodo", "mes"), hoje)
     negs = store.listar(q["codcomprador"] if q["papel"] == "comprador" else None,
                         desde=min(ini, hoje - timedelta(days=60)))
@@ -1551,8 +1553,87 @@ def api_conferencia_uma(neg_id):
     erp = _erp()
     if erp is None:
         return jsonify({"ok": True, "aplicavel": True, "disponivel": False})
-    return jsonify({"ok": True, "aplicavel": True, "disponivel": True, **_conferir([neg], erp, date.today())[neg_id],
+    conf = _conferir([neg], erp, date.today())[neg_id]
+    return jsonify({"ok": True, "aplicavel": True, "disponivel": True, **conf, "cortes": _cortes_do_pedido(conf["pedido"].get("numped")),
                     "pode_mexer": _eh_dono(q, neg) or q["papel"] == "gestor"})
+
+
+# ───────────────────────── com o Agendamento ligado: o comprador decide de onde ele já está ─────────────────────────
+def _nota_de_entrega(codfornec):
+    """A nota de entrega do fornecedor (90 dias), ao lado do prazo real. None sem o módulo."""
+    if not _agendamento():
+        return None
+    from agendamento import routes as AR, servico
+    try:
+        return servico.nota_do_fornecedor(codfornec, AR._regras())
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] nota de entrega indisponível ({e}).")
+        return None
+
+
+def _cortes_do_pedido(numped):
+    """Entrega menor já ACEITA para este pedido: a quantidade que chega a menos não é surpresa."""
+    if not numped or not _agendamento():
+        return []
+    from agendamento import core as AC, store as AS
+    return [{"descricao": i["descricao"], "qt_aberta": i["qt_aberta"], "qt_vai": i["qt_vai"], "por": a.get("corte_por"), "dia": a["dia"]}
+            for a in AS.com_pedido(numped) if a.get("corte_status") == "aceito"
+            for i in AC.cortes(a.get("itens")) if i["numped"] == int(numped)]
+
+
+def _pendencias_entrega(q):
+    """Entrega menor esperando o aceite e nota diferente do pedido, no "Precisa de você" (comprador: só as dele)."""
+    if q["papel"] == "leitura" or not _agendamento():
+        return []
+    from agendamento import core as AC, servico, store as AS
+    L = AS.pendencias(AC.agora_brt().date() - timedelta(days=2), q["codcomprador"] if q["papel"] == "comprador" else None)
+    out = []
+    for a in L:
+        p = servico.resumo_pendencia(a, _nome_filial(a["codfilial"]))
+        quando = f"{p['dia'][8:10]}/{p['dia'][5:7]} às {p['inicio'][11:16]}, {p['local']}"
+        if p["tipo"] == "corte":
+            tit, txt = f"{p['fornecedor']} quer entregar menos", f"{len(p['cortes'])} de {p['itens']} produtos a menos · {quando}"
+        else:
+            tit, txt = f"Nota de {p['fornecedor']} diferente do pedido", f"{len(p['divergencias'])} diferença(s) · {quando}"
+        out.append({"tipo": "entrega", "id": None, "entrega_id": p["id"], "valor": p["impacto"] if p["tipo"] == "nota" else None,
+                    "titulo": tit, "texto": f"{txt} · {_nome_comprador(a.get('codcomprador')) or 'sem comprador'}"})
+    return out
+
+
+def _entrega_do_comprador(aid, q):
+    from agendamento import store as AS
+    a = AS.obter(aid) if _agendamento() else None
+    if not a or not (q["papel"] == "gestor" or (q["papel"] == "comprador" and q["codcomprador"] == a.get("codcomprador"))):
+        return None
+    return a
+
+
+@bp.route("/api/entregas/<int:aid>")
+def api_entrega_marcada(aid):
+    """A entrega marcada que pede decisão, sem o comprador precisar ter acesso ao Agendamento."""
+    from agendamento import servico
+    a = _entrega_do_comprador(aid, _quem())
+    if not a:
+        return _erro("Entrega não encontrada.", 404)
+    return jsonify({"ok": True, "entrega": {**servico.resumo_pendencia(a, _nome_filial(a["codfilial"])), "corte_status": a.get("corte_status"),
+                                            "nota": a.get("nota_situacao"), "ciente": bool(a.get("nota_ciente_em")), "obs": a.get("obs"),
+                                            "contato": a.get("contato")}})
+
+
+@bp.route("/api/entregas/<int:aid>/<acao>", methods=["POST"])
+def api_entrega_decidir(aid, acao):
+    from agendamento import servico, store as AS
+    q = _quem()
+    if acao not in ("aceitar", "completar", "ciente"):
+        return _erro("Ação desconhecida.", 404)
+    if not _entrega_do_comprador(aid, q):
+        return _erro("Entrega não encontrada.", 404)
+    if acao == "ciente":
+        return jsonify({"ok": True}) if AS.nota_ciente(aid, q) else _erro("Não há diferença pendente nesta entrega.", 409)
+    try:
+        return jsonify({"ok": True, "status": servico.decidir_corte(aid, acao == "aceitar", q)})
+    except servico.Erro as e:
+        return _erro(str(e), e.status)
 
 
 @bp.route("/api/negociacoes/<int:neg_id>/vinculo", methods=["POST"])
@@ -1606,13 +1687,50 @@ def _agenda(hoje, erp=None, dias=14):
     atrasados = [e for e in atrasados if e["filial"] in fil]
     cap = store.config("capacidade") or {}
     sem = store.config("sem_recebimento", core.SEM_RECEBIMENTO_PADRAO)
+    ag = _do_agendamento(hoje, dias)
+    if ag:                                        # capacidade e dias são uma configuração só: a do Agendamento
+        eventos, atrasados = core.com_horario_marcado(
+            eventos, atrasados, [a for a in ag["agendados"] if a["filial"] in fil],
+            {int(core._f(r.get("NUMPED"))): core._f(r.get("VLTOTAL")) - core._f(r.get("VLENTREGUE")) for r in erp["cab"]})
+        cap, sem = {**cap, **ag["capacidade"]}, {f: ag["fechados"].get(f, sem) for f in fil}
     return {"eventos": eventos, "atrasados": atrasados, "filiais": fil, "capacidade": cap, "sem_recebimento": sem,
             "agenda": core.agenda(eventos, fil, cap, sem, hoje, dias)}
 
 
+def _agendamento():
+    """O módulo Agendamento, quando está ligado nesta instância — ou None. Um erro nele não derruba a Negociação."""
+    try:
+        import agendamento
+        from agendamento import store as AS
+        return agendamento if agendamento.ligado() and AS.garantir() else None
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] Agendamento indisponível ({e}).")
+        return None
+
+
+def _do_agendamento(hoje, dias):
+    """{agendados, capacidade: {filial: [seg..dom]}, fechados: {filial: [dias]}} das lojas já configuradas lá."""
+    if not _agendamento():
+        return None
+    from agendamento import core as AC, routes as AR, store as AS
+    try:
+        regras = AR._regras()
+        locais = [l for l in AR._locais(regras) if l["configurado"] and l["ativo"]]
+        ags = [a for a in AS.periodo(None, hoje, hoje + timedelta(days=dias)) if a["status"] in AC.OCUPA_DOCA]
+    except Exception as e:                                         # noqa: BLE001
+        print(f"[negociacao] agenda de recebimento indisponível ({e}).")
+        return None
+    if not locais:
+        return None
+    return {"agendados": [{"id": a["id"], "filial": a["codfilial"], "data": a["dia"], "hora": a["inicio"][11:16], "codfornec": a["codfornec"],
+                           "fornecedor": a["fornecedor"], "numpeds": a.get("numpeds") or [], "codcomprador": a.get("codcomprador")} for a in ags],
+            "capacidade": {l["codfilial"]: AC.capacidade_semana(l, regras) for l in locais},
+            "fechados": {l["codfilial"]: [i for i in range(7) if not l["horarios"].get(str(i))] for l in locais}}
+
+
 def _evento_visivel(q, e):
     """Comprador vê de quem é cada entrega (precisa saber por que o dia lotou), mas o VALOR só das dele."""
-    out = {k: e[k] for k in ("origem", "ref", "fornecedor", "estimada") if k in e}
+    out = {k: e[k] for k in ("origem", "ref", "fornecedor", "estimada", "hora") if k in e}
     if q["papel"] != "comprador" or e.get("codcomprador") == q["codcomprador"]:
         out["valor"] = e.get("valor")
     return out
@@ -1635,7 +1753,9 @@ def api_entregas():
         for d in ag["agenda"][f]:
             lista = sorted(por.get((f, d["data"]), []), key=lambda e: (e["origem"] != "pedido", e["fornecedor"] or ""))
             linha.append({**d, "lista": [_evento_visivel(q, e) for e in lista]})
-        filiais.append({"codfilial": f, "nome": _nome_filial(f), "capacidade": ag["capacidade"].get(f), "dias": linha})
+        cap = ag["capacidade"].get(f)
+        filiais.append({"codfilial": f, "nome": _nome_filial(f), "capacidade": max(cap) if isinstance(cap, list) else cap,
+                        "do_agendamento": isinstance(cap, list), "dias": linha})
     return jsonify({"ok": True, "disponivel": True, "filiais": filiais, "sem_recebimento": ag["sem_recebimento"],
                     "atrasados": {"n": sum(1 for e in ag["atrasados"] if not e["esquecido"]),
                                   "esquecidos": sum(1 for e in ag["atrasados"] if e["esquecido"]),

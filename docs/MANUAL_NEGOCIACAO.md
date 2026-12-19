@@ -247,6 +247,10 @@ já entrega naquele dia, não ocupa vaga nova.
 **O gestor configura**, no final do bloco de entregas: quantas entregas por dia cada lugar recebe
 (vazio = sem limite) e os dias da semana sem recebimento.
 
+**Com o módulo Agendamento ligado**, o dia mostra os horários que os fornecedores marcaram, e quantas entregas cabem vem
+das docas de cada loja (Agendamento → Configuração). No "Precisa de você" entram também a entrega menor que o pedido e
+a nota diferente. Veja o `MANUAL_AGENDAMENTO.md`, §4.
+
 ---
 
 ## 9. Conferência com o ERP
