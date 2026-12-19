@@ -996,7 +996,10 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     `tests/test_negociacao_oportunidade_api.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
-  `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai
+  `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). As cotações, pedidos, ofertas e o contato do portal de exemplo saem do
+  `_seed_demo/seed_cotacoes_demo.py`; `MERCADO_FORNECEDOR_EMAIL` é o e-mail de quem apresenta (entra no portal
+  como fornecedor e é o único que recebe e-mail). ⚠️ Para montar a base FORA do container, defina também
+  `DEMO_DB_NAME`: é ela, e não `DB_NAME`, que os geradores usam (padrão `joga_demo`, que seria sobrescrito). Sem a env o gerador sai
   idêntico (gate `tests/test_demo_mercado.py`). Imagem pelo código do commit (`sha-…`), nunca
   `:latest` nem `:teste`.
 

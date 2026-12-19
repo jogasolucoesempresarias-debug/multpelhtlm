@@ -26,6 +26,7 @@ from werkzeug.security import generate_password_hash
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 from negociacao.store import DDL as NEG_DDL  # noqa: E402
+import seed_cotacoes_demo as cotacoes_demo  # noqa: E402
 from seed_usuarios_demo import DOMINIO, _auth_conn, guardas  # noqa: E402
 
 # (login, departamento que identifica o setor, código do departamento no gerador do mercado:
@@ -213,8 +214,8 @@ def _negociacoes(cur, hoje, refazer=False):
     if cur.fetchone()[0] and not refazer:
         return 0
     # cotações também: o que sobrou de teste (links de fornecedor de mentira) não fica na demo
-    cur.execute("""DELETE FROM neg_cotacao_preco; DELETE FROM neg_cotacao_forn; DELETE FROM neg_cotacao_item;
-                   DELETE FROM neg_cotacao; DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item;
+    cotacoes_demo.apagar(cur)
+    cur.execute("""DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item;
                    DELETE FROM neg_negociacao;""")
     rng = random.Random(7)
     comps = _compradores(cur)
@@ -449,6 +450,7 @@ def main():
         with _auth_conn() as c, c.cursor() as cur:
             cur.execute(NEG_DDL)
             print(f"  negociações deslocadas {_avancar(cur, hoje)} dia(s)")
+            print(f"  cotações e ofertas de exemplo deslocadas {cotacoes_demo.avancar(cur, hoje)} dia(s)")
             c.commit()
         return
     senha = os.getenv("DEMO_USUARIOS_SENHA")
@@ -482,7 +484,17 @@ def main():
         if n:
             print("  pedidos e verbas no ERP das fechadas: %s pedido(s), %s verba(s)" % _erp_das_fechadas(cur, hoje))
             print(f"  recebimento: capacidade por filial e {_recebimento(cur, hoje)} pedido(s) no dia lotado")
+        comps = _compradores(cur)
+        produtos = {x[0]: _produtos_do_comprador(cur, x[0]) for x in comps}
+        cur.execute("SELECT id, nome FROM multpel_users WHERE email = %s", (f"gestor@{DOMINIO}",))
+        g = cur.fetchone()
+        cur.execute("SELECT codcomprador, id, nome FROM multpel_users WHERE codcomprador IS NOT NULL")
+        login = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
         c.commit()
+    # depois do commit: usa as funções do módulo, que abrem a própria conexão
+    print("  cotações de exemplo: %s cotação(ões), %s pedido(s), %s oferta(s)" % cotacoes_demo.semear(
+        hoje, comps, produtos, login, {"id": g[0], "nome": g[1]},
+        {x[0]: ALCADA_POR_SETOR.get(i, ALCADA_PADRAO) for i, x in enumerate(comps)}))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Stack DEMO DE SUPERMERCADO — mercado.jogasolucoes.com.br  (Portainer / Swarm + Traefik)
+# Stack DEMO DE SUPERMERCADO — demomercado.jogasolucoes.com.br  (Portainer / Swarm + Traefik)
 #
 # A demo do módulo Negociação. Mesmo código da produção; o que muda é ENV:
 #   · MODULOS=compras,negociacao,agendamento — Gestão de Estoque + Negociação + Agendamento (sem Comercial);
@@ -7,7 +7,7 @@
 #   · DEMO_PERFIL=mercado        — o gerador monta um supermercado (2 lojas, 4 compradores por
 #                                  setor, fornecedor de uma categoria só).
 #
-# ⚠️ IMAGEM: a da branch `feat/negociacao`, pelo CÓDIGO DO COMMIT (`sha-<commit>`), vinda do env
+# ⚠️ IMAGEM: a da branch `feat/cotacoes`, pelo CÓDIGO DO COMMIT (`sha-<commit>`), vinda do env
 #    da stack `MERCADO_TAG`. Não use `:latest` (é a da Multpel, sem o módulo) nem `:teste` (todas
 #    as branches feat/ publicam nela — outra branch trocaria a versão desta demo sozinha).
 #    Para atualizar: troque `MERCADO_TAG` no env da stack e reimplante a stack. Como a tag vem do
@@ -19,7 +19,9 @@
 #
 # 🔒 SEM POWERBI_* de propósito. Senhas e chaves vêm do ENV DA STACK (repo público):
 #      MERCADO_TAG · MERCADO_SECRET_KEY · MERCADO_DB_PASSWORD · MERCADO_ADMIN_SENHA ·
-#      MERCADO_USUARIOS_SENHA
+#      MERCADO_USUARIOS_SENHA · MERCADO_RESEND_API_KEY · MERCADO_FORNECEDOR_EMAIL
+#    MERCADO_FORNECEDOR_EMAIL = e-mail de quem apresenta: entra no portal como fornecedor e é o único
+#    que recebe os e-mails dos fornecedores de exemplo. Sem a chave do Resend, nada é enviado.
 # ─────────────────────────────────────────────────────────────────────────────
 version: "3.8"
 
@@ -54,6 +56,9 @@ services:
       DEMO_AUTO_AVANCAR: "true"
       ADMIN_EMAIL: "admin@jogasolucoes.com.br"
       ADMIN_SENHA: "${MERCADO_ADMIN_SENHA}"
+      # e-mail: link de entrada do portal, aviso de cotação e pedido ao fornecedor
+      RESEND_API_KEY: "${MERCADO_RESEND_API_KEY}"
+      RESEND_FROM: "joga@jogasolucoes.com.br"
       # Emitente fictício do PDF de pedido (sem isto o default do código é o cliente real).
       EMPRESA_RAZAO: "SUPERMERCADO EXEMPLO LTDA"
       EMPRESA_CNPJ: "12.345.678/0001-90"
@@ -77,7 +82,7 @@ services:
       labels:
         - "traefik.enable=true"
         - "traefik.docker.network=proxy"
-        - "traefik.http.routers.mercado.rule=Host(`mercado.jogasolucoes.com.br`)"
+        - "traefik.http.routers.mercado.rule=Host(`demomercado.jogasolucoes.com.br`)"
         - "traefik.http.routers.mercado.entrypoints=websecure"
         - "traefik.http.routers.mercado.tls.certresolver=le"
         - "traefik.http.services.mercado.loadbalancer.server.port=5000"
@@ -108,6 +113,7 @@ services:
       DB_PASSWORD: "${MERCADO_DB_PASSWORD}"
       DEMO_SEED: "1"
       DEMO_USUARIOS_SENHA: "${MERCADO_USUARIOS_SENHA}"
+      DEMO_FORNECEDOR_EMAIL: "${MERCADO_FORNECEDOR_EMAIL}"
       ADMIN_EMAIL: "admin@jogasolucoes.com.br"
       ADMIN_SENHA: "${MERCADO_ADMIN_SENHA}"
       REDIS_HOST: "mercado-redis"
