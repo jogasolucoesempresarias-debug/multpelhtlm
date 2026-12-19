@@ -125,7 +125,7 @@ anexa o XML pelo link, ou o recebimento anexa no detalhe da entrega. O arquivo n
 
 ## 7. Fornecedor: como marcar
 
-1. Abra o link que o mercado mandou, ou entre no portal com o seu e-mail.
+1. Abra o link que o mercado mandou, ou entre no portal com o seu e-mail (no portal, aba **Pedidos**).
 2. Toque em **Marcar entrega** e escolha o pedido. Pode juntar pedidos da mesma loja.
 3. Vai tudo? **Continuar**. Vai menos? Toque em **Vou mandar menos** e mude as quantidades.
 4. Diga a carga e escolha o horário. Só aparecem os que cabem.

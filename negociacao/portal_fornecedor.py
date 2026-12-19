@@ -30,12 +30,15 @@ def _secao(contato):
     cots = []
     for r in store.portal_cotacoes(cods):
         aceita = core.cotacao_aceita_resposta(r, r, agora)
-        cots.append({"cfid": r["cfid"], "titulo": r["titulo"], "fornecedor": r["fornecedor"], "n_itens": int(r["n_itens"] or 0),
+        cots.append({"cfid": r["cfid"], "titulo": r["titulo"], "codfornec": r["codfornec"], "fornecedor": r["fornecedor"], "n_itens": int(r["n_itens"] or 0),
                      "encerra_em": r.get("encerra_em"), "prazo": r.get("prazo"), "aberta": aceita,
                      "encerrada_em": r.get("encerrada_em"),
                      "respondido_em": r.get("respondido_em"), "versao": r.get("versao") or 0,
                      "cancelado": bool(r.get("revogado_em"))})
-    peds = [{"id": p["id"], "n_pedido": p["n_pedido"], "fornecedor": p["fornecedor"], "data": p.get("data_pedido"),
+    # `numped`: o número que o pedido ganhou no ERP, quando o comprador confirmou a ligação ("É este"). É por ele que
+    # a tela junta o pedido de cotação com a entrega marcada.
+    peds = [{"id": p["id"], "n_pedido": p["n_pedido"], "codfornec": p["codfornec"], "fornecedor": p["fornecedor"],
+             "data": p.get("data_pedido"), "numped": int(core._f(p.get("numped_winthor"))) or None,
              "valor": float(p["valor_nf"]) if p.get("valor_nf") is not None else None, "cotacao": p.get("cotacao")}
             for p in store.portal_pedidos(cods)]
     ofertas = [_oferta_para_vendedor(o, agora.date()) for o in store.ofertas_listar(codfornecs=cods)]
@@ -51,7 +54,7 @@ def _oferta_para_vendedor(o, hoje):
     """SÓ o que ele mesmo digitou + a situação."""
     sit = oportunidade.situacao(o, hoje)
     t = oportunidade.totais(o)
-    return {"id": o["id"], "descricao": o["descricao"], "fornecedor": o["fornecedor"], "filial": _nome_filial(o["codfilial"]),
+    return {"id": o["id"], "descricao": o["descricao"], "codfornec": o["codfornec"], "fornecedor": o["fornecedor"], "filial": _nome_filial(o["codfilial"]),
             "emb_qt": o["emb_qt"], "qt_emb": o["qt_emb"], "preco_emb": float(o["preco_emb"]), "total": t["total"],
             "validade": o["validade"], "criado_em": o["criado_em"], "situacao": sit,
             "negocio": _NEG_VENDEDOR.get(o.get("neg_status"), "em negociação") if sit == "aceita" else None}

@@ -131,7 +131,7 @@
     const nota = { igual: '<span class="etq ok">nota igual ao pedido</span>', diferente: '<span class="etq ruim">nota diferente do pedido</span>', recebida: '<span class="etq ok">nota recebida</span>' }[a.nota] || '';
     const zap = `Entrega em ${D.empresa}, ${a.local}: ${diaTxt(a.inicio)}, ${hora(a.inicio)}. Código ${a.codigo}. Passe do motorista: ${a.passe}`;
     const viva = ['agendado', 'pendente'].includes(a.status);
-    return `<div class="cartao"><div class="sub">${esc(a.local)}${D.fornecedores.length > 1 ? ' · ' + esc(a.fornecedor) : ''}</div>
+    return `<div class="cartao" id="e${a.id}"><div class="sub">${esc(a.local)}${D.fornecedores.length > 1 ? ' · ' + esc(a.fornecedor) : ''}</div>
       <div class="quando">${esc(diaTxt(a.inicio))}, ${hora(a.inicio)}</div>
       <span class="etq ${ETQ[a.status] || ''}">${esc(a.status_rotulo)}</span> ${nota}
       <div class="sub" style="margin-top:6px">${[a.pedidos.length ? 'Pedido ' + a.pedidos.join(', ') : a.pedidos_txt ? 'Pedido ' + esc(a.pedidos_txt) : '', a.codigo ? 'código <b>' + esc(a.codigo) + '</b>' : '', anda].filter(Boolean).join(' · ')}</div>
@@ -159,7 +159,15 @@
       ${x && x.nota != null ? `<h2>Seus números, 90 dias</h2><div class="cartao numeros"><div><b>${x.nota}</b><span class="sub">nota de entrega</span></div>
         <div><b>${x.pontual_pct == null ? '—' : x.pontual_pct + '%'}</b><span class="sub">no horário</span></div><div><b>${x.espera_media == null ? '—' : Math.round(x.espera_media) + ' min'}</b><span class="sub">espera média</span></div></div>` : ''}
       ${outras.length ? `<h2>Últimos dias</h2>${outras.map(cartaoEntrega).join('')}` : ''}`;
-    $('#nova').onclick = () => { F = { pedidos: new Set(), qt: {}, carga: { tipo: 'seco', batida: false, paletes: 6, volumes: 0, veiculo: '' }, menos: false }; aviso('', ''); D.pedidos.length ? passo1() : semPedido(); };
+    const nova = (ja) => { F = { pedidos: new Set(), qt: {}, carga: { tipo: 'seco', batida: false, paletes: 6, volumes: 0, veiculo: '' }, menos: false }; aviso('', '');
+      if (ja) F.pedidos.add(ja);
+      D.pedidos.length ? passo1() : semPedido(); };
+    $('#nova').onclick = () => nova();
+    // veio do portal já sabendo o que fazer: #marcar, #pedido=123 ou #e45 (uma entrega)
+    const h = location.hash.slice(1); if (h) history.replaceState(null, '', location.pathname);
+    const alvo = /^pedido=(\d+)$/.exec(h);
+    if (h === 'marcar') nova(); else if (alvo) nova(D.pedidos.some(p => p.numped === +alvo[1]) ? +alvo[1] : 0);
+    else if (/^e\d+$/.test(h) && $('#' + h)) { $('#' + h).scrollIntoView({ block: 'center' }); $('#' + h).style.borderColor = 'var(--acento)'; }
     $$('[data-cancelar]').forEach(b => b.onclick = async () => {
       if (!confirm('Cancelar esta entrega? O horário fica livre para outro fornecedor.')) return;
       try { await api(`/${b.dataset.cancelar}/cancelar`, {}); inicio('Entrega cancelada.'); } catch (e) { aviso('erro', esc(e.message)); }

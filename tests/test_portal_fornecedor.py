@@ -154,6 +154,10 @@ def test_vendedor_so_ve_e_responde_os_seus(app, client, entrar, portal):
     try:
         peds = v.get("/fornecedor/api/inicio").get_json()["secoes"]["negociacao"]["pedidos"]
         assert [p["id"] for p in peds if p["cotacao"] == "TESTE COT portal"] == [pids[FORN_A]]
+        assert next(p for p in peds if p["id"] == pids[FORN_A])["numped"] is None, "ainda não registrado no ERP"
+        store.pedido_vincular_erp(pids[FORN_A], 445566)
+        peds = v.get("/fornecedor/api/inicio").get_json()["secoes"]["negociacao"]["pedidos"]
+        assert next(p for p in peds if p["id"] == pids[FORN_A])["numped"] == 445566
         r = v.get(f"/fornecedor/api/pedidos/{pids[FORN_A]}.pdf")
         assert r.status_code == 200 and r.data[:4] == b"%PDF"
         assert v.get(f"/fornecedor/api/pedidos/{pids[FORN_B]}.pdf").status_code == 404

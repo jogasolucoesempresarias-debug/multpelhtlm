@@ -219,20 +219,23 @@ def _acesso_portal():
 def pagina_portal():
     if not ligado() or not PR.contato_atual():
         return Response("", 302, {"Location": "/fornecedor/"})
-    return _pagina("/fornecedor/api/entregas", "/fornecedor/")
+    return _pagina("/fornecedor/api/entregas", "/fornecedor/#pedidos")
 
 
 _registrar(PR.bp, "/api/entregas", "entregas", _acesso_portal)
 
 
 def _secao(contato):
-    """O resumo na página inicial do portal: quantos pedidos faltam marcar e as próximas entregas."""
+    """O que o portal junta com os pedidos: os que faltam marcar e as entregas (marcadas e as dos últimos dias)."""
     if not store.garantir():
         return {"erro": True}
     j = servico.inicio([f["codfornec"] for f in contato.get("fornecedores") or []], _abertos(), _regras(), endereco)
-    prox = sorted((a for a in j["agendamentos"] if a["status"] in ("agendado", "pendente")), key=lambda a: a["inicio"])
+    nomes = {f["codfornec"]: f["fornecedor"] for f in j["fornecedores"]}
     return {"a_marcar": len(j["pedidos"]),
-            "proximas": [{k: a[k] for k in ("inicio", "local", "fornecedor", "status", "status_rotulo")} for a in prox[:3]]}
+            "pedidos": [{**{k: p[k] for k in ("numped", "codfornec", "local", "previsao")}, "fornecedor": nomes.get(p["codfornec"]),
+                         "n_itens": len(p["itens"])} for p in j["pedidos"]],
+            "entregas": [{k: a[k] for k in ("id", "codfornec", "fornecedor", "local", "inicio", "status", "status_rotulo", "pedidos",
+                                            "pedidos_txt", "nota")} for a in j["agendamentos"]]}
 
 
 PR.registrar_secao("agendamento", _secao, ligado)

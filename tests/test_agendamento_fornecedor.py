@@ -375,8 +375,11 @@ def test_portal_e_avisos(app, client, forn, entrar, monkeypatch):
     assert v.get("/fornecedor/entregas").status_code == 302 and v.get("/fornecedor/api/entregas/inicio").status_code == 401
     v.post("/fornecedor/api/entrar", json={"email": em})
     v.post("/fornecedor/api/entrar/" + links[-1].rsplit("/", 1)[1])
-    assert v.get("/fornecedor/api/inicio").get_json()["secoes"]["agendamento"]["a_marcar"] == 3
-    assert b'VOLTAR = "/fornecedor/"' in v.get("/fornecedor/entregas").data
+    s = v.get("/fornecedor/api/inicio").get_json()["secoes"]["agendamento"]
+    assert s["a_marcar"] == 3 and s["entregas"] == []
+    assert {(p["numped"], p["fornecedor"], p["n_itens"]) for p in s["pedidos"]} == {
+        (770001, "FORN AGENDA UM", 2), (770003, "FORN AGENDA UM", 1), (770004, "FORN AGENDA DOIS", 1)}
+    assert b'VOLTAR = "/fornecedor/#pedidos"' in v.get("/fornecedor/entregas").data
     base = "/fornecedor/api/entregas"
     dias = v.get(f"{base}/dias?local=91&tipo=seco&paletes=12").get_json()
     ini = dias["dias"][0]["janelas"][0]["inicio"]
@@ -385,6 +388,9 @@ def test_portal_e_avisos(app, client, forn, entrar, monkeypatch):
     aid = v.post(f"{base}/agendar", json={**corpo, "codfornec": FORN, "pedidos": [770001]}).get_json()["id"]
     ag = store.obter(aid)
     assert ag["contato_email"] == em and ag["contato"] == "Ana"
+    s = v.get("/fornecedor/api/inicio").get_json()["secoes"]["agendamento"]
+    assert [(e["id"], e["pedidos"], e["status"]) for e in s["entregas"]] == [(aid, [770001], "agendado")], "o portal junta o pedido com a entrega"
+    assert 770001 not in [p["numped"] for p in s["pedidos"]]
     # o recebimento arrasta o bloco: só a doca não avisa; o horário avisa
     d = core._dt(ini)
     assert client.post(f"/agendamento/api/agendamentos/{aid}/mover", json={"inicio": ini, "doca": 2}).get_json()["avisados"] == 0

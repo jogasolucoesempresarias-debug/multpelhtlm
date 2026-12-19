@@ -973,6 +973,10 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     cotações abertas e encerradas dos fornecedores dele, a mesma tela de proposta do link avulso
     (`cotacao.html` com `window.COT_BASE`, mesma validação) e os pedidos recebidos com o PDF. Convite ou
     pedido de outro fornecedor responde 404. Nada de estoque, giro, preço de venda ou concorrente.
+  - **Início = "o que eu faço agora?"** (`portal/portal.html`): "Para fazer" pelo prazo (cotação sem resposta, entrega a
+    marcar, nota a acertar) e "Em andamento". Encerrado nunca entra no Início: fica na aba do assunto (Cotações,
+    Pedidos e entregas, Ofertas), atrás de "ver anteriores". Filtro por fornecedor só para quem atende mais de um. O
+    pedido de cotação se junta à entrega pelo `numped_winthor`, que ele só ganha quando o comprador confirma "É este".
   - **"Avisar pelo portal"** na cotação: e-mail aos contatos dos convidados que ainda podem responder,
     com o endereço do portal e o e-mail preenchido — **sem código de acesso**. O link avulso continua.
   - E-mail pelo envio compartilhado `envio_email.py` (Resend; sem chave não envia; teste nunca envia).

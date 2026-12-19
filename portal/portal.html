@@ -9,78 +9,138 @@
 <meta name="referrer" content="no-referrer">
 <title>Portal do fornecedor</title>
 <!--
-  Portal do Fornecedor (portal/routes.py). Uma página só, três telas:
+  Portal do Fornecedor (portal/routes.py). Uma página só:
     1. entrar: o vendedor digita o e-mail e recebe o link (resposta sempre igual);
     2. o link do e-mail (/fornecedor/entrar/<código>): um botão "Entrar" — abrir não gasta o link;
-    3. início: as cotações e os pedidos dos fornecedores que ele atende.
+    3. dentro, quatro abas: Início (só o que pede ação e o que está andando), Cotações, Pedidos e entregas, Ofertas.
+  Regra do Início: responde "o que eu faço agora?". Encerrado, entregue e recusado NUNCA entram nele: moram na aba
+  do assunto, atrás de "ver anteriores". O fornecedor aparece em destaque porque um representante atende vários, e a
+  mesma cotação chega uma vez para cada um.
   Autocontida (CSS e JS inline), como a tela de proposta: quem abre é de fora e no celular.
 -->
 <style>
-  :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb;
+  :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb; --acento-fundo:#e8f1fb;
           --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; --alerta:#8a5300; --alerta-fundo:#fff4e0; }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; }
   body { background: var(--bg); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { background: var(--card); border-bottom: 1px solid var(--linha); padding: 18px 18px 14px; }
-  header .dentro { max-width: 720px; margin: 0 auto; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  body.dentro { padding-bottom: calc(74px + env(safe-area-inset-bottom)); }
+  header { background: var(--card); border-bottom: 1px solid var(--linha); }
+  header .linha { max-width: 720px; margin: 0 auto; padding: 16px 18px 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
   .empresa { font-size: .8rem; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
-  h1 { font-size: 1.25rem; margin: 4px 0 4px; }
-  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  h1 { font-size: 1.25rem; margin: 2px 0 2px; }
+  h2 { font-size: .95rem; margin: 24px 0 10px; display: flex; align-items: center; gap: 8px; }
+  h2:first-child { margin-top: 6px; }
+  h2 .n { background: var(--texto); color: #fff; border-radius: 99px; font-size: .74rem; padding: 1px 8px; }
   .meta { font-size: .9rem; color: var(--suave); }
   main { max-width: 720px; margin: 0 auto; padding: 14px; }
   .aviso { border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; font-size: .92rem; }
   .aviso.ok { background: var(--ok-fundo); color: var(--ok); }
   .aviso.erro { background: var(--erro-fundo); color: var(--erro); }
-  .aviso.info { background: #e8f1fb; color: #0b4a8a; }
-  .cartao { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
-  .cartao.clica { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
-  .cartao.clica:hover { border-color: var(--acento); }
+  .cartao { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 15px 16px; margin-bottom: 10px; }
   .nome { font-weight: 600; }
-  .sub { font-size: .86rem; color: var(--suave); margin-top: 2px; }
-  .etq { display: inline-block; font-size: .76rem; font-weight: 600; border-radius: 999px; padding: 2px 9px; margin-top: 6px; }
+  .sub { font-size: .88rem; color: var(--suave); margin-top: 2px; }
+
+  /* o fornecedor, para quem atende mais de um */
+  .forn { display: inline-block; font-size: .74rem; font-weight: 700; color: var(--acento); background: var(--acento-fundo); border-radius: 6px; padding: 2px 8px; margin-bottom: 6px; }
+  .filtro { display: flex; gap: 8px; overflow-x: auto; max-width: 720px; margin: 0 auto; padding: 12px 14px 0; }
+  .filtro button { flex: 0 0 auto; background: #eef2f7; color: var(--texto); padding: 8px 14px; font-size: .86rem; border-radius: 99px; border: 1px solid transparent; }
+  .filtro button.on { background: var(--acento-fundo); color: var(--acento); border-color: var(--acento); }
+
+  /* para fazer: o único lugar com botão cheio */
+  .faz { display: flex; gap: 14px; justify-content: space-between; align-items: center; border-left: 4px solid var(--acento); }
+  .faz.urge { border-left-color: var(--erro); }
+  .faz .prazo { font-size: .88rem; margin-top: 2px; }
+  .faz.urge .prazo { color: var(--erro); font-weight: 600; }
+  .faz .bt { flex-shrink: 0; }
+  /* em andamento e listas: calmo, uma linha de situação */
+  .item { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; text-decoration: none; color: inherit; }
+  a.item:hover { border-color: var(--acento); }
+  .item .lado { text-align: right; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  .etq { display: inline-block; font-size: .78rem; font-weight: 600; border-radius: 999px; padding: 2px 10px; margin-top: 7px; background: #eef0f3; color: var(--suave); }
   .etq.pend { background: var(--alerta-fundo); color: var(--alerta); }
   .etq.ok { background: var(--ok-fundo); color: var(--ok); }
-  .etq.fim { background: #eef0f3; color: var(--suave); }
-  .seta { color: var(--acento); font-weight: 600; white-space: nowrap; font-size: .92rem; }
+  .etq.ruim { background: var(--erro-fundo); color: var(--erro); }
+  .tudo-em-dia { text-align: center; padding: 26px 14px; }
+  .tudo-em-dia b { display: block; font-size: 1.1rem; margin-top: 4px; }
+  details.antes { margin-top: 22px; }
+  details.antes summary { cursor: pointer; color: var(--acento); font-weight: 600; font-size: .92rem; padding: 8px 2px; }
+  details.antes .cartao { opacity: .85; }
+  .vazio { text-align: center; color: var(--suave); padding: 22px 12px; font-size: .92rem; }
+  .num { font-variant-numeric: tabular-nums; }
+  .lk { color: var(--acento); font-weight: 600; text-decoration: none; white-space: nowrap; font-size: .9rem; }
+
+  /* abas: embaixo no celular, no topo no computador */
+  nav { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--linha); z-index: 5; padding-bottom: env(safe-area-inset-bottom); }
+  nav .linha { display: flex; max-width: 720px; margin: 0 auto; }
+  nav a { flex: 1; text-align: center; text-decoration: none; color: var(--suave); font-size: .76rem; font-weight: 600; padding: 9px 4px 8px; position: relative; }
+  nav a svg { display: block; width: 22px; height: 22px; margin: 0 auto 2px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  nav a.on { color: var(--acento); }
+  nav a i { position: absolute; top: 5px; left: calc(50% + 7px); background: var(--erro); color: #fff; font-style: normal; font-size: .66rem; min-width: 17px; padding: 1px 5px; border-radius: 99px; }
+  nav .longo { display: none; }
+
   label.t { display: block; font-size: .88rem; color: var(--suave); margin: 0 0 6px; }
   input[type=email], .campo input, .campo select, .campo textarea { width: 100%; font: inherit; font-size: 1.05rem; padding: 13px 12px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); margin-bottom: 12px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
   .dois { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; align-items: end; }
   .dois > div { min-width: 0; }
   .marca { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: .95rem; }
-  .marca input { width: 20px; height: 20px; }
-  .conta { background: #e8f1fb; color: #0b4a8a; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: .92rem; }
-  .linha-h2 { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 22px 0 8px; }
-  .linha-h2 h2 { margin: 0; }
+  .marca input { width: 20px; height: 20px; margin: 0; }
+  .conta { background: var(--acento-fundo); color: #0b4a8a; border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: .92rem; }
   .voltar { display: inline-block; margin-bottom: 10px; color: var(--acento); font-weight: 600; text-decoration: none; font-size: .92rem; }
-  [hidden] { display: none !important; }
-  input:focus, select:focus, textarea:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
-  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; cursor: pointer; }
-  button.largo { width: 100%; }
-  button.leve { background: #eef2f7; color: var(--texto); padding: 8px 14px; font-size: .88rem; }
+  button, .bt { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 12px 18px; background: var(--acento); color: #fff; cursor: pointer; text-decoration: none; display: inline-block; text-align: center; }
+  button.largo { width: 100%; padding: 13px 20px; }
+  button.leve, .bt.leve { background: #eef2f7; color: var(--texto); padding: 8px 14px; font-size: .88rem; }
+  .bt.peq { padding: 9px 14px; font-size: .9rem; }
   button:disabled { opacity: .5; }
-  .vazio { text-align: center; color: var(--suave); padding: 22px 10px; font-size: .92rem; }
-  .forns { font-size: .86rem; color: var(--suave); }
-  a.pdf { color: var(--acento); font-weight: 600; text-decoration: none; white-space: nowrap; }
-  .num { font-variant-numeric: tabular-nums; }
+
+  @media (min-width: 900px) {
+    body.dentro { padding-bottom: 30px; }
+    body.dentro header .linha, body.dentro .filtro, body.dentro nav .linha, body.dentro main { max-width: 1080px; }
+    nav { position: static; border: 0; border-bottom: 1px solid var(--linha); }
+    nav .linha { padding: 0 8px; }
+    nav a { flex: 0 0 auto; font-size: .94rem; padding: 12px 14px; border-bottom: 3px solid transparent; }
+    nav a.on { border-bottom-color: var(--acento); }
+    nav a svg { display: none; } nav .longo { display: inline; } nav .curto { display: none; }
+    nav a i { position: static; margin-left: 7px; }
+    .filtro { padding: 14px 18px 0; }
+    body.dentro main { padding: 20px 18px; }
+    .colunas { display: grid; grid-template-columns: 1.15fr 1fr; gap: 0 28px; align-items: start; }
+    .estreito { max-width: 640px; }
+  }
 </style>
 </head>
 <body>
-<header><div class="dentro">
+<header><div class="linha">
   <div><div class="empresa" id="empresa">&nbsp;</div><h1 id="titulo">Portal do fornecedor</h1><div class="meta" id="meta"></div></div>
   <button class="leve" id="sair" hidden>Sair</button>
 </div></header>
+<nav id="abas" hidden aria-label="Seções"><div class="linha"></div></nav>
+<div class="filtro" id="filtro" hidden role="group" aria-label="Fornecedor"></div>
 <main>
-  <div id="aviso"></div>
+  <div id="aviso" role="status"></div>
   <div id="tela"><div class="vazio">Carregando…</div></div>
 </main>
 <script>
 'use strict';
 (function () {
-  const $ = s => document.querySelector(s);
+  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
   const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const TZ = { timeZone: 'America/Sao_Paulo' };
   const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  const dataBR = s => { if (!s) return ''; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
-  const quando = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }); };
+  const pl = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+  const diaISO = d => new Date(d).toLocaleDateString('en-CA', TZ);
+  const hora = s => { const t = new Date(s).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', ...TZ }); return t.endsWith(':00') ? String(+t.slice(0, 2)) + 'h' : t; };
+  const curta = s => { const [, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}`; };
+  /* "hoje", "amanhã", "seg, 21/12": o vendedor pensa no dia, não na data inteira. Aceita data ou data e hora. */
+  function dia(s) {
+    const so = String(s).length <= 10, iso = so ? String(s) : diaISO(s), hoje = diaISO(Date.now()), dif = Math.round((Date.parse(iso) - Date.parse(hoje)) / 864e5);
+    if (dif === 0) return 'hoje'; if (dif === 1) return 'amanhã'; if (dif === -1) return 'ontem';
+    if (dif > 1 && dif < 7) return new Date(iso + 'T12:00:00Z').toLocaleDateString('pt-BR', { weekday: 'short', ...TZ }).replace('.', '') + ', ' + curta(iso);
+    return curta(iso);
+  }
+  const quando = s => dia(s) + (String(s).length > 10 ? ', ' + hora(s) : '');
   const aviso = (tipo, txt) => { $('#aviso').innerHTML = txt ? `<div class="aviso ${tipo}">${txt}</div>` : ''; };
   const partes = location.pathname.split('/').filter(Boolean);       // ['fornecedor', 'entrar', '<código>']
 
@@ -94,10 +154,11 @@
   }
 
   // ── 1. entrar com o e-mail ──
+  function fora() { document.body.classList.remove('dentro'); $('#sair').hidden = $('#abas').hidden = $('#filtro').hidden = true; J = null; }
   function telaEntrar(msg) {
+    fora();
     $('#titulo').textContent = 'Portal do fornecedor';
     $('#meta').textContent = 'Cotações, pedidos e entregas do mercado, num lugar só.';
-    $('#sair').hidden = true;
     const pre = new URLSearchParams(location.search).get('email') || '';
     $('#tela').innerHTML = `<div class="cartao">
         <label class="t" for="email">Seu e-mail de trabalho</label>
@@ -136,78 +197,174 @@
       const { status, j: r } = await api('/fornecedor/api/entrar/' + encodeURIComponent(codigo), {});
       history.replaceState(null, '', '/fornecedor/');                // o código sai do histórico
       if (status !== 200) { telaEntrar(r.error || 'Não foi possível entrar.'); return; }
-      inicio();
+      carregar();
     };
   }
 
-  // ── 3. início ──
-  function situ(c) {
-    if (c.cancelado) return '<span class="etq fim">convite cancelado pelo comprador</span>';
-    if (c.aberta) return c.respondido_em ? `<span class="etq ok">proposta enviada${c.versao > 1 ? ' (versão ' + c.versao + ')' : ''} · dá para alterar até o prazo</span>` : '<span class="etq pend">esperando a sua proposta</span>';
-    return c.respondido_em ? '<span class="etq fim">encerrada · proposta enviada</span>' : '<span class="etq fim">encerrada sem proposta</span>';
-  }
-  const prazoTxt = c => c.encerra_em ? quando(c.encerra_em) : dataBR(c.prazo);
+  // ═════════════════════════ 3. dentro do portal ═════════════════════════
+  let J = null, FILTRO = 0;                // o que o servidor mandou; fornecedor escolhido (0 = todos)
+  const varios = () => J.fornecedores.length > 1;
+  const meu = x => !FILTRO || x.codfornec === FILTRO;
+  const forn = x => varios() ? `<div><span class="forn">${esc(x.fornecedor)}</span></div>` : '';
+  const sec = n => { const s = (J.secoes || {})[n]; return s && !s.erro ? s : null; };
+  const prazoDe = c => c.encerra_em || c.prazo;
+  const etq = (cls, t) => `<span class="etq ${cls}">${esc(t)}</span>`;
+  const lista = (tit, L, f, n) => L.length ? `<h2>${tit}${n ? ` <span class="n">${L.length}</span>` : ''}</h2>${L.map(f).join('')}` : '';
+  const anteriores = (L, f) => L.length ? `<details class="antes"><summary>Ver anteriores (${L.length})</summary>${L.map(f).join('')}</details>` : '';
+  const VIVA = ['agendado', 'pendente', 'chegou', 'na_doca', 'descarregado'];
 
-  async function inicio() {
-    const { status, j } = await api('/fornecedor/api/inicio');
-    if (status === 401) { telaEntrar(); return; }
-    if (status !== 200) { $('#tela').innerHTML = `<div class="vazio">${esc(j.error || 'Não foi possível abrir agora.')}</div>`; return; }
-    aviso('', '');
-    $('#empresa').textContent = j.empresa;
-    $('#titulo').textContent = 'Olá' + (j.nome ? ', ' + j.nome.split(' ')[0] : '');
-    $('#meta').innerHTML = `<span class="forns">Você atende: ${j.fornecedores.map(f => esc(f.fornecedor || ('fornecedor ' + f.codfornec))).join(' · ')}</span>`;
-    $('#sair').hidden = false;
-    const neg = (j.secoes || {}).negociacao, ag = (j.secoes || {}).agendamento;
-    let html = '';
-    if (ag && !ag.erro) html += `<h2>Entregas</h2><a class="cartao clica" href="/fornecedor/entregas"><div>
-        ${ag.proximas.length ? ag.proximas.map(p => `<div class="nome">${quando(p.inicio)}</div><div class="sub" style="margin-bottom:6px">${esc(p.local)}${j.fornecedores.length > 1 ? ' · ' + esc(p.fornecedor) : ''}${p.status === 'pendente' ? ' · esperando o comprador' : ''}</div>`).join('') : '<div class="nome">Nenhuma entrega marcada</div>'}
-        ${ag.a_marcar ? `<span class="etq pend">${ag.a_marcar} ${ag.a_marcar === 1 ? 'pedido' : 'pedidos'} sem horário</span>` : ''}</div><span class="seta">${ag.a_marcar ? 'Marcar' : 'Abrir'} ›</span></a>`;
-    if (neg && !neg.erro) {
-      const abertas = neg.cotacoes.filter(c => c.aberta), outras = neg.cotacoes.filter(c => !c.aberta);
-      html += `<h2>Cotações abertas</h2>` + (abertas.length ? abertas.map(c => `<a class="cartao clica" href="/fornecedor/cotacao/${c.cfid}">
-          <div><div class="nome">${esc(c.titulo)}</div><div class="sub">${esc(c.fornecedor)} · ${c.n_itens} ${c.n_itens === 1 ? 'produto' : 'produtos'} · responda até ${prazoTxt(c)}</div>${situ(c)}</div>
-          <span class="seta">${c.respondido_em ? 'Ver ou alterar' : 'Responder'} ›</span></a>`).join('')
-        : '<div class="cartao vazio">Nenhuma cotação aberta agora. Quando o mercado convidar, ela aparece aqui.</div>');
-      html += `<h2>Pedidos recebidos</h2>` + (neg.pedidos.length ? neg.pedidos.map(p => `<div class="cartao clica" style="cursor:default">
-          <div><div class="nome">Pedido ${esc(p.n_pedido)}</div><div class="sub">${esc(p.fornecedor)} · ${dataBR(p.data)}${p.cotacao ? ' · cotação ' + esc(p.cotacao) : ''}</div></div>
-          <div style="text-align:right"><div class="num nome">${p.valor != null ? brl(p.valor) : ''}</div><a class="pdf" href="/fornecedor/api/pedidos/${p.id}.pdf" target="_blank" rel="noopener">PDF</a></div></div>`).join('')
-        : '<div class="cartao vazio">Nenhum pedido de cotação ainda.</div>');
-      const ofs = neg.ofertas || [];
-      html += `<div class="linha-h2"><h2>Minhas ofertas</h2><button class="leve" id="oferecer">＋ Oferecer lote</button></div>` + (ofs.length ? ofs.map(o => `<div class="cartao">
-          <div style="display:flex;justify-content:space-between;gap:12px"><div><div class="nome">${esc(o.descricao)}</div>
-            <div class="sub">${esc(o.fornecedor)} · ${esc(o.filial)} · ${o.qt_emb}${o.emb_qt > 1 ? ' embalagens de ' + o.emb_qt : ' unidades'} a ${brl(o.preco_emb)} · vale até ${dataBR(o.validade)}</div>${situOferta(o)}</div>
-            <div style="text-align:right"><div class="num nome">${brl(o.total)}</div>${o.situacao === 'nova' ? `<a class="pdf" href="#" data-retirar="${o.id}">Retirar</a>` : ''}</div></div></div>`).join('')
-        : '<div class="cartao vazio">Tem um lote com preço bom? Ofereça aqui: o comprador recebe na hora.</div>');
-      if (outras.length) html += `<h2>Cotações encerradas</h2>` + outras.map(c => `<div class="cartao">
-          <div class="nome">${esc(c.titulo)}</div><div class="sub">${esc(c.fornecedor)} · encerrou em ${c.encerrada_em ? quando(c.encerrada_em) : prazoTxt(c)}</div>${situ(c)}</div>`).join('');
-    }
-    $('#tela').innerHTML = html || '<div class="cartao vazio">Nada por aqui ainda.</div>';
-    const of = $('#oferecer'); if (of) of.onclick = () => telaOferta(j, neg);
-    document.querySelectorAll('[data-retirar]').forEach(a => a.onclick = async e => {
+  /* Cada pedido com a sua entrega. Junta os três lados: pedido em aberto no mercado (falta marcar), entrega marcada e
+     pedido de cotação (tem PDF). O de cotação só ganha número no mercado quando ele o registra; até lá, espera. */
+  function pedidos() {
+    const ag = sec('agendamento') || { pedidos: [], entregas: [] }, cot = ((sec('negociacao') || {}).pedidos || []).filter(meu);
+    const por = new Map(cot.filter(p => p.numped).map(p => [p.numped, p])), usados = new Set();
+    const pega = ns => ns.map(n => por.get(n)).filter(Boolean).map(p => { usados.add(p.id); return p; });
+    const marcar = ag.pedidos.filter(meu).map(p => ({ ...p, cot: pega([p.numped]) }));
+    const ents = ag.entregas.filter(meu).map(e => ({ ...e, cot: pega(e.pedidos) }));
+    const soltos = cot.filter(p => !usados.has(p.id)), velho = p => p.numped || (Date.now() - Date.parse(p.data)) > 30 * 864e5;
+    return { marcar, marcadas: ents.filter(e => VIVA.includes(e.status)).sort((a, b) => a.inicio.localeCompare(b.inicio)),
+      esperando: soltos.filter(p => !velho(p)), antes: [...ents.filter(e => !VIVA.includes(e.status)), ...soltos.filter(velho)] };
+  }
+  const pdf = L => (L || []).map(p => `<a class="lk" href="/fornecedor/api/pedidos/${p.id}.pdf" target="_blank" rel="noopener">PDF${L.length > 1 ? ' ' + esc(p.n_pedido) : ''}</a>`).join('');
+  const numeros = e => e.pedidos.length ? (e.pedidos.length > 1 ? 'pedidos ' : 'pedido ') + e.pedidos.join(', ') : e.pedidos_txt ? 'pedido ' + esc(e.pedidos_txt) : '';
+
+  const cartaoMarcar = p => `<div class="cartao item"><div>${forn(p)}<div class="nome">Pedido ${p.numped}</div>
+      <div class="sub">${esc(p.local)} · ${pl(p.n_itens, 'produto', 'produtos')}${p.previsao ? ` · ${p.previsao < diaISO(Date.now()) ? 'era para' : 'esperado para'} ${dia(p.previsao)}` : ''}</div></div>
+      <div class="lado"><a class="bt peq" href="/fornecedor/entregas#pedido=${p.numped}">Marcar entrega</a>${pdf(p.cot)}</div></div>`;
+  function situEntrega(e) {
+    const m = { agendado: ['ok', 'confirmada'], pendente: ['pend', 'esperando o comprador aceitar'], chegou: ['ok', 'no pátio, esperando doca'], na_doca: ['ok', 'descarregando'],
+      descarregado: ['ok', 'descarregou'], liberado: ['ok', 'entregue'], nao_compareceu: ['ruim', 'não compareceu'], recusado: ['ruim', 'recusada'], cancelado: ['', 'cancelada'] }[e.status] || ['', e.status_rotulo];
+    return etq(...m) + (e.nota === 'diferente' && VIVA.includes(e.status) ? ' ' + etq('ruim', 'nota diferente do pedido') : '');
+  }
+  const cartaoEntrega = e => `<div class="cartao item"><div>${forn(e)}<div class="nome">${quando(e.inicio).replace(/^./, x => x.toUpperCase())}</div>
+      <div class="sub">${[esc(e.local), numeros(e)].filter(Boolean).join(' · ')}</div>${situEntrega(e)}</div>
+      <div class="lado">${VIVA.includes(e.status) ? `<a class="bt leve" href="/fornecedor/entregas#e${e.id}">Abrir</a>` : ''}${pdf(e.cot)}</div></div>`;
+  const cartaoPedido = p => `<div class="cartao item"><div>${forn(p)}<div class="nome">Pedido ${esc(p.n_pedido)}</div>
+      <div class="sub">${[p.cotacao ? 'cotação ' + esc(p.cotacao) : '', 'recebido ' + dia(p.data)].filter(Boolean).join(' · ')}</div>
+      ${p.numped ? etq('', 'registrado no mercado, nº ' + p.numped) : sec('agendamento') ? etq('', 'esperando o mercado registrar') : ''}</div>
+      <div class="lado"><span class="num nome">${p.valor != null ? brl(p.valor) : ''}</span>${pdf([p])}</div></div>`;
+  const cartaoAntes = x => x.n_pedido ? cartaoPedido(x) : cartaoEntrega(x);
+
+  // ── cotações ──
+  const cots = () => ((sec('negociacao') || {}).cotacoes || []).filter(meu);
+  function cartaoCotacao(c) {
+    const s = c.cancelado ? etq('', 'convite cancelado pelo comprador') : c.aberta ? (c.respondido_em ? etq('ok', 'proposta enviada' + (c.versao > 1 ? `, versão ${c.versao}` : '')) : '')
+      : etq('', c.respondido_em ? 'você respondeu' : 'você não respondeu');
+    return `<div class="cartao item"><div>${forn(c)}<div class="nome">${esc(c.titulo)}</div>
+      <div class="sub">${pl(c.n_itens, 'produto', 'produtos')} · ${c.aberta ? `${c.respondido_em ? 'dá para alterar' : 'responda'} até ${quando(prazoDe(c))}` : `encerrou ${quando(c.encerrada_em || prazoDe(c))}`}</div>${s}</div>
+      <div class="lado">${c.aberta ? `<a class="bt ${c.respondido_em ? 'leve' : 'peq'}" href="/fornecedor/cotacao/${c.cfid}">${c.respondido_em ? 'Alterar' : 'Responder'}</a>` : ''}</div></div>`;
+  }
+
+  // ── ofertas ──
+  const ofertas = () => ((sec('negociacao') || {}).ofertas || []).filter(meu);
+  const viva = o => o.situacao === 'nova' || (o.situacao === 'aceita' && o.negocio === 'em negociação');
+  function situOferta(o) {
+    const m = { nova: ['pend', 'esperando o comprador'], aceita: ['ok', o.negocio === 'em negociação' ? 'aceita, em negociação' : 'aceita, ' + o.negocio], recusada: ['', 'recusada'],
+                retirada: ['', 'retirada por você'], vencida: ['', 'venceu sem resposta'] }[o.situacao] || ['', o.situacao];
+    return etq(...m);
+  }
+  const cartaoOferta = o => `<div class="cartao item"><div>${forn(o)}<div class="nome">${esc(o.descricao)}</div>
+      <div class="sub">${esc(o.filial)} · ${o.emb_qt > 1 ? `${o.qt_emb} embalagens de ${o.emb_qt}` : `${o.qt_emb} unidades`} a ${brl(o.preco_emb)}${o.situacao === 'nova' ? ` · vale até ${dia(o.validade)}` : ''}</div>${situOferta(o)}</div>
+      <div class="lado"><span class="num nome">${brl(o.total)}</span>${o.situacao === 'nova' ? `<a class="lk" href="#" data-retirar="${o.id}">Retirar</a>` : ''}</div></div>`;
+
+  // ── início: o que pede ação, pelo prazo; e o que está andando ──
+  function paraFazer() {
+    const L = [], p = pedidos(), hoje = diaISO(Date.now()), em24h = s => String(s).length > 10 ? Date.parse(s) - Date.now() < 864e5 : s <= hoje;
+    cots().filter(c => c.aberta && !c.respondido_em).forEach(c => L.push({ x: c, t: prazoDe(c), urge: em24h(prazoDe(c)), tit: 'Responder cotação: ' + c.titulo,
+      sub: `${pl(c.n_itens, 'produto', 'produtos')} · até ${quando(prazoDe(c))}`, bt: 'Responder', href: '/fornecedor/cotacao/' + c.cfid }));
+    p.marcadas.filter(e => e.nota === 'diferente' && ['agendado', 'pendente'].includes(e.status)).forEach(e => L.push({ x: e, t: e.inicio, urge: true,
+      tit: 'Acertar a nota fiscal', sub: `está diferente do pedido · entrega ${quando(e.inicio)}`, bt: 'Ver', href: '/fornecedor/entregas#e' + e.id }));
+    const por = new Map(); p.marcar.forEach(x => por.set(x.codfornec, [...(por.get(x.codfornec) || []), x]));
+    por.forEach(ps => {                          // uma linha por fornecedor: quatro pedidos não viram quatro cobranças
+      const datas = ps.map(x => x.previsao).filter(Boolean).sort(), d = datas[0];
+      L.push({ x: ps[0], t: d || '9', urge: !!d && d <= hoje, tit: ps.length > 1 ? `Marcar a entrega de ${ps.length} pedidos` : `Marcar a entrega do pedido ${ps[0].numped}`,
+        sub: d ? `${ps.length > 1 ? 'o primeiro ' : ''}${d < hoje ? 'era para' : 'é esperado para'} ${dia(d)}` : 'sem data combinada', bt: 'Marcar',
+        href: '/fornecedor/entregas#' + (ps.length > 1 ? 'marcar' : 'pedido=' + ps[0].numped) });
+    });
+    return L.sort((a, b) => (b.urge - a.urge) || String(a.t).localeCompare(String(b.t)));
+  }
+  function andando() {
+    const p = pedidos(), L = [];
+    const add = (x, tit, sub, cls, sit, href) => L.push(`<a class="cartao item" href="${href}"><div>${forn(x)}<div class="nome">${tit}</div>${sub ? `<div class="sub">${sub}</div>` : ''}${etq(cls, sit)}</div></a>`);
+    p.marcadas.forEach(e => add(e, 'Entrega ' + quando(e.inicio), [esc(e.local), numeros(e)].filter(Boolean).join(' · '), e.status === 'pendente' ? 'pend' : 'ok',
+      { agendado: 'confirmada', pendente: 'esperando o comprador aceitar', chegou: 'no pátio, esperando doca', na_doca: 'descarregando', descarregado: 'descarregou' }[e.status], '/fornecedor/entregas#e' + e.id));
+    cots().filter(c => c.aberta && c.respondido_em).forEach(c => add(c, esc(c.titulo), `cotação · resultado depois de ${quando(prazoDe(c))}`, 'ok', 'proposta enviada', '/fornecedor/cotacao/' + c.cfid));
+    ofertas().filter(viva).forEach(o => add(o, esc(o.descricao), `sua oferta · ${brl(o.total)}`, o.situacao === 'nova' ? 'pend' : 'ok', o.situacao === 'nova' ? 'esperando o comprador' : 'aceita, em negociação', '#ofertas'));
+    p.esperando.forEach(x => add(x, 'Pedido ' + esc(x.n_pedido), `${x.valor != null ? brl(x.valor) + ' · ' : ''}recebido ${dia(x.data)}`, '', sec('agendamento') ? 'esperando o mercado registrar' : 'recebido', '#pedidos'));
+    return L;
+  }
+  function telaInicio() {
+    const F = paraFazer(), A = andando();
+    $('#tela').innerHTML = `<div class="colunas"><section><h2>Para fazer${F.length ? ` <span class="n">${F.length}</span>` : ''}</h2>
+      ${F.map(f => `<div class="cartao faz ${f.urge ? 'urge' : ''}"><div>${forn(f.x)}<div class="nome">${esc(f.tit)}</div><div class="prazo sub">${esc(f.sub)}</div></div><a class="bt" href="${f.href}">${f.bt}</a></div>`).join('')
+        || '<div class="cartao tudo-em-dia"><b>Tudo em dia</b><div class="sub">Quando o mercado pedir algo, aparece aqui.</div></div>'}</section>
+      <section><h2>Em andamento</h2>${A.slice(0, 8).join('') || '<div class="cartao vazio">Nada em andamento.</div>'}${A.length > 8 ? `<div class="sub" style="text-align:center">e mais ${A.length - 8}, nas abas</div>` : ''}</section></div>`;
+  }
+  function telaCotacoes() {
+    const C = cots(), responder = C.filter(c => c.aberta && !c.respondido_em), ok = C.filter(c => c.aberta && c.respondido_em), antes = C.filter(c => !c.aberta);
+    $('#tela').innerHTML = `<div class="estreito">${lista('Para responder', responder, cartaoCotacao, 1)}${lista('Respondidas, ainda abertas', ok, cartaoCotacao)}
+      ${responder.length + ok.length ? '' : '<div class="cartao vazio">Nenhuma cotação aberta. Quando o mercado convidar, ela aparece aqui.</div>'}${anteriores(antes, cartaoCotacao)}</div>`;
+  }
+  function telaPedidos() {
+    const p = pedidos();
+    $('#tela').innerHTML = `<div class="estreito">${lista('Falta marcar a entrega', p.marcar, cartaoMarcar, 1)}${lista('Entregas marcadas', p.marcadas, cartaoEntrega)}
+      ${lista(sec('agendamento') ? 'Pedidos novos' : 'Pedidos recebidos', p.esperando, cartaoPedido)}
+      ${p.marcar.length + p.marcadas.length + p.esperando.length ? '' : '<div class="cartao vazio">Nenhum pedido em aberto.</div>'}
+      ${sec('agendamento') ? '<div style="margin-top:14px"><a class="lk" href="/fornecedor/entregas#marcar">Marcar uma entrega que não está na lista</a></div>' : ''}${anteriores(p.antes, cartaoAntes)}</div>`;
+  }
+  function telaOfertas() {
+    const O = ofertas(), ab = O.filter(viva), antes = O.filter(o => !viva(o));
+    $('#tela').innerHTML = `<div class="estreito"><a class="bt" href="#oferecer" style="width:100%">＋ Oferecer um lote</a>
+      ${lista('Em aberto', ab, cartaoOferta)}${ab.length ? '' : '<div class="cartao vazio" style="margin-top:14px">Tem um lote com preço bom? Ofereça: o comprador recebe na hora, já com a conta feita.</div>'}${anteriores(antes, cartaoOferta)}</div>`;
+    $$('[data-retirar]').forEach(a => a.onclick = async e => {
       e.preventDefault();
       if (!confirm('Retirar esta oferta? O comprador deixa de vê-la como aberta.')) return;
       const { status: st, j: r } = await api(`/fornecedor/api/ofertas/${a.dataset.retirar}/retirar`, {});
-      await inicio();
+      await carregar();
       aviso(st === 200 ? 'ok' : 'erro', st === 200 ? 'Oferta retirada.' : esc(r.error || 'Não foi possível agora.'));
     });
   }
 
-  // ── 4. oferecer um lote ──
-  function situOferta(o) {
-    const m = { nova: ['pend', 'esperando o comprador'], aceita: ['ok', 'aceita · ' + (o.negocio || 'em negociação')], recusada: ['fim', 'recusada'],
-                retirada: ['fim', 'retirada por você'], vencida: ['fim', 'venceu sem resposta'] }[o.situacao] || ['fim', o.situacao];
-    return `<span class="etq ${m[0]}">${esc(m[1])}</span>`;
+  const IC = { inicio: 'M3 11l9-8 9 8M5 10v10h14V10', cotacoes: 'M6 3h9l4 4v14H6zM9 11h7M9 15h7', pedidos: 'M2 6h12v10H2zM14 10h4l4 3v3h-8M7 19a2 2 0 100-4 2 2 0 000 4M18 19a2 2 0 100-4 2 2 0 000 4', ofertas: 'M3 12V4h8l10 10-8 8zM7.5 8.5h.01' };
+  function desenhar() {
+    if (!J) return;
+    const h = location.hash.slice(1), neg = sec('negociacao'), ag = sec('agendamento');
+    const abas = [['inicio', 'Início', 'Início', 0], neg && ['cotacoes', 'Cotações', 'Cotações', cots().filter(c => c.aberta && !c.respondido_em).length],
+      ['pedidos', 'Pedidos', ag ? 'Pedidos e entregas' : 'Pedidos', pedidos().marcar.length], neg && ['ofertas', 'Ofertas', 'Ofertas', 0]].filter(Boolean);
+    const aba = h === 'oferecer' && neg ? 'ofertas' : (abas.find(a => a[0] === h) || abas[0])[0];
+    document.body.classList.add('dentro');
+    $('#empresa').textContent = J.empresa;
+    $('#titulo').textContent = 'Olá' + (J.nome ? ', ' + J.nome.split(' ')[0] : '');
+    $('#meta').textContent = varios() ? '' : (J.fornecedores[0] || {}).fornecedor || '';
+    $('#sair').hidden = $('#abas').hidden = false;
+    $('#abas .linha').innerHTML = abas.map(([k, curto, longo, n]) => `<a href="#${k}" class="${k === aba ? 'on' : ''}" ${k === aba ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${IC[k]}"/></svg><span class="curto">${curto}</span><span class="longo">${longo}</span>${n ? `<i>${n}</i>` : ''}</a>`).join('');
+    $('#filtro').hidden = !varios() || h === 'oferecer';
+    $('#filtro').innerHTML = [{ codfornec: 0, fornecedor: 'Todos' }, ...J.fornecedores].map(f => `<button type="button" data-f="${f.codfornec}" class="${f.codfornec === FILTRO ? 'on' : ''}" aria-pressed="${f.codfornec === FILTRO}">${esc(f.fornecedor || 'fornecedor ' + f.codfornec)}</button>`).join('');
+    $$('[data-f]').forEach(b => b.onclick = () => { FILTRO = +b.dataset.f; desenhar(); });
+    aviso('', '');
+    if (h === 'oferecer' && neg) telaOferta(neg); else ({ inicio: telaInicio, cotacoes: telaCotacoes, pedidos: telaPedidos, ofertas: telaOfertas })[aba]();
   }
+  async function carregar() {
+    const { status, j } = await api('/fornecedor/api/inicio');
+    if (status === 401) { telaEntrar(); return; }
+    if (status !== 200) { $('#tela').innerHTML = `<div class="vazio">${esc(j.error || 'Não foi possível abrir agora.')}</div>`; return; }
+    J = j; if (!J.fornecedores.some(f => f.codfornec === FILTRO)) FILTRO = 0;
+    desenhar();
+  }
+  window.addEventListener('hashchange', () => { desenhar(); window.scrollTo(0, 0); });
+  window.addEventListener('pageshow', e => { if (e.persisted && J) carregar(); });      // voltou da proposta pelo botão do navegador: atualiza
+
+  // ── 4. oferecer um lote ──
   const lerNum = t => { t = String(t || '').trim().replace(/[R$\s]/g, ''); if (!t) return null; if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, ''); const v = Number(t); return isFinite(v) ? v : NaN; };
 
-  async function telaOferta(j, neg) {
-    aviso('', '');
+  async function telaOferta(neg) {
+    $('#tela').innerHTML = '<div class="vazio">Carregando…</div>';
     const { j: pj } = await api('/fornecedor/api/produtos');
-    const L = (pj && pj.produtos) || [], hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
-    const op = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
-    $('#titulo').textContent = 'Oferecer um lote';
-    $('#tela').innerHTML = `<a href="#" class="voltar" id="volta">‹ Voltar</a><div class="cartao campo">
-        ${j.fornecedores.length > 1 ? `<label class="t" for="o-forn">Fornecedor</label><select id="o-forn">${j.fornecedores.map(f => op(f.codfornec, f.fornecedor || f.codfornec)).join('')}</select>` : ''}
+    if (location.hash !== '#oferecer') return;                       // saiu antes de responder
+    const L = (pj && pj.produtos) || [], hoje = diaISO(Date.now());
+    const op = (v, t, on) => `<option value="${esc(v)}" ${on ? 'selected' : ''}>${esc(t)}</option>`;
+    $('#tela').innerHTML = `<div class="estreito"><a href="#ofertas" class="voltar">‹ Voltar às ofertas</a><h2 style="margin-top:0">Oferecer um lote</h2><div class="cartao campo">
+        ${varios() ? `<label class="t" for="o-forn">Fornecedor</label><select id="o-forn">${J.fornecedores.map(f => op(f.codfornec, f.fornecedor || f.codfornec, f.codfornec === FILTRO)).join('')}</select>` : ''}
         ${neg.filiais.length > 1 ? `<label class="t" for="o-fil">Loja de entrega</label><select id="o-fil">${neg.filiais.map(f => op(f.codfilial, f.nome)).join('')}</select>` : ''}
         <label class="t" for="o-prod">Produto</label><select id="o-prod">${op('', 'Escolha…')}${L.map(p => op(p.codprod, p.descricao)).join('')}${op('cod', 'Outro: tenho o código do mercado')}${op('desc', 'Outro: vou descrever')}</select>
         <div id="o-cod-l" hidden><label class="t" for="o-cod">Código do produto no mercado (está no pedido de compra)</label><input id="o-cod" inputmode="numeric" maxlength="9"><div class="sub" id="o-cod-r" style="margin:-6px 0 12px"></div></div>
@@ -222,12 +379,11 @@
           <div><label class="t" for="o-val">Oferta vale até</label><input id="o-val" type="date" min="${hoje}"></div></div>
         <label class="t" for="o-pgto">Condição de pagamento (opcional)</label><input id="o-pgto" maxlength="120" placeholder="ex.: 28 dias">
         <label class="t" for="o-obs">Recado para o comprador (opcional)</label><textarea id="o-obs" rows="2" maxlength="500"></textarea>
-        <button class="largo" id="o-enviar">Enviar oferta</button></div>`;
-    window.scrollTo(0, 0);
+        <button class="largo" id="o-enviar">Enviar oferta</button></div></div>`;
     const v = id => ($('#' + id) ? $('#' + id).value.trim() : '');
     const n = id => lerNum(v(id));                         // número já lido ("1.000" = mil, como a conta mostra)
     const conta = () => {
-      const e = lerNum(v('o-emb')), q = lerNum(v('o-qt')), p = lerNum(v('o-preco')), sem = $('#o-sem').checked, f = sem ? 0 : (lerNum(v('o-frete')) || 0);
+      const e = n('o-emb'), q = n('o-qt'), p = n('o-preco'), sem = $('#o-sem').checked, f = sem ? 0 : (n('o-frete') || 0);
       $('#o-frete-l').hidden = sem;
       const ok = e > 0 && q > 0 && p > 0; $('#o-conta').hidden = !ok;
       if (ok) $('#o-conta').innerHTML = `${(e * q).toLocaleString('pt-BR')} unidades · <b>${brl(p * q + f)}</b> no total · ${brl((p * q + f) / (e * q))} por unidade${f ? ', com frete' : ''}`;
@@ -239,25 +395,25 @@
       const { j: r } = await api('/fornecedor/api/produtos?cod=' + encodeURIComponent(cod));
       $('#o-cod-r').innerHTML = r.ok ? `<b>${esc(r.descricao)}</b> — é este?` : esc(r.error || 'Não foi possível conferir.');
     };
-    $('#volta').onclick = e => { e.preventDefault(); inicio(); };
     $('#o-enviar').onclick = async () => {
       const sel = v('o-prod');
       if (!sel) { aviso('erro', 'Escolha o produto.'); window.scrollTo(0, 0); return; }
       $('#o-enviar').disabled = true;
       const { status, j: r } = await api('/fornecedor/api/ofertas', {
-        codfornec: v('o-forn') || j.fornecedores[0].codfornec, codfilial: v('o-fil') || (neg.filiais[0] || {}).codfilial,
+        codfornec: v('o-forn') || J.fornecedores[0].codfornec, codfilial: v('o-fil') || (neg.filiais[0] || {}).codfilial,
         codprod: sel === 'cod' ? v('o-cod') || '0' : sel === 'desc' ? null : sel, descricao: sel === 'desc' ? v('o-desc') : null,
         emb_qt: n('o-emb'), qt_emb: n('o-qt'), preco_emb: n('o-preco'), sem_frete: $('#o-sem').checked, frete: n('o-frete'),
         prazo_dias: n('o-prazo'), validade: v('o-val'), condicao_pgto: v('o-pgto'), obs: v('o-obs') });
       if (status !== 200) { $('#o-enviar').disabled = false; aviso('erro', esc(r.error || 'Não foi possível enviar agora.')); window.scrollTo(0, 0); return; }
-      await inicio(); aviso('ok', 'Oferta enviada. O comprador já consegue ver.'); window.scrollTo(0, 0);
+      history.replaceState(null, '', '#ofertas'); FILTRO = 0;           // a nova tem de aparecer, seja de qual fornecedor for
+      await carregar(); aviso('ok', 'Oferta enviada. O comprador já consegue ver.'); window.scrollTo(0, 0);
     };
   }
 
-  $('#sair').onclick = async () => { await api('/fornecedor/api/sair', {}); aviso('ok', 'Você saiu do portal.'); telaEntrar(); };
+  $('#sair').onclick = async () => { await api('/fornecedor/api/sair', {}); history.replaceState(null, '', '/fornecedor/'); telaEntrar(); aviso('ok', 'Você saiu do portal.'); };
 
   if (partes[1] === 'entrar' && partes[2]) telaLink(partes[2]);
-  else inicio();
+  else carregar();
 })();
 </script>
 </body>

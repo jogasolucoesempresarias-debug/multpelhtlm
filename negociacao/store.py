@@ -809,7 +809,7 @@ def portal_pedidos(codfornecs, dias=90):
     if not cods:
         return []
     with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("""SELECT p.id, p.n_pedido, p.codfornec, p.fornecedor, p.data_pedido, p.valor_nf, p.cotacao_id,
+        cur.execute("""SELECT p.id, p.n_pedido, p.codfornec, p.fornecedor, p.data_pedido, p.valor_nf, p.cotacao_id, p.numped_winthor,
                               c.titulo AS cotacao
                          FROM estoque_pedidos p LEFT JOIN neg_cotacao c ON c.id = p.cotacao_id
                         WHERE p.origem = 'COTACAO' AND p.codfornec = ANY(%s) AND p.data_pedido > now() - %s * interval '1 day'
