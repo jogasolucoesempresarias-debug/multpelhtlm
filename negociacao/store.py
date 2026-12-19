@@ -210,6 +210,13 @@ CREATE TABLE IF NOT EXISTS neg_cotacao_apuracao (
     liberado_por   INTEGER,
     liberado_nome  TEXT
 );
+-- pedidos da cotação (fase D) são PEDIDOS DA PLATAFORMA (estoque_pedidos, origem COTACAO): estas colunas
+-- só existem onde o módulo está ligado (a Multpel não ganha nada)
+ALTER TABLE estoque_pedidos ADD COLUMN IF NOT EXISTS cotacao_id INTEGER;
+ALTER TABLE estoque_pedidos ADD COLUMN IF NOT EXISTS email_status TEXT;
+ALTER TABLE estoque_pedidos ADD COLUMN IF NOT EXISTS email_enviado_em TIMESTAMPTZ;
+ALTER TABLE estoque_pedidos ADD COLUMN IF NOT EXISTS email_info TEXT;
+ALTER TABLE estoque_pedidos ADD COLUMN IF NOT EXISTS email_tentativas INTEGER DEFAULT 0;
 -- ficha comercial do fornecedor (termo comercial: mora na Negociação). O mínimo e o e-mail são
 -- COPIADOS para a cotação na publicação: mudar a ficha depois não mexe em cotação em andamento.
 CREATE TABLE IF NOT EXISTS neg_fornecedor (
@@ -615,6 +622,74 @@ def apuracoes_aguardando():
         return [_iso(dict(r)) for r in cur.fetchall()]
 
 
+def pedidos_da_cotacao(cid):
+    """Pedidos gerados pela cotação, com os itens. A embalagem do fornecedor (caixa de quantas
+    unidades, quantas caixas) não cabe em `estoque_pedido_itens`, que é de todo o app: vem da
+    alternativa escolhida na apuração, que não muda mais depois de liberada."""
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM estoque_pedidos WHERE cotacao_id = %s ORDER BY id", (cid,))
+        peds = [_iso(dict(r)) for r in cur.fetchall()]
+        cur.execute("SELECT resultado, escolhida FROM neg_cotacao_apuracao WHERE cotacao_id = %s", (cid,))
+        apu = cur.fetchone()
+        emb = {}
+        if apu:
+            alts = (apu["resultado"] or {}).get("alternativas") or [{}]
+            alt = alts[min(apu["escolhida"] or 0, len(alts) - 1)]
+            for f in alt.get("fornecedores") or []:
+                for i in f.get("itens") or []:
+                    emb[(str(f.get("codfornec")), str(i.get("codprod")))] = (i.get("emb_qt"), i.get("embalagens"))
+        for pe in peds:
+            for k in ("valor", "valor_nf"):
+                pe[k] = float(pe[k]) if pe.get(k) is not None else None
+            cur.execute("SELECT * FROM estoque_pedido_itens WHERE pedido_id = %s ORDER BY id", (pe["id"],))
+            pe["itens"] = [_iso(dict(r)) for r in cur.fetchall()]
+            for it in pe["itens"]:
+                it["emb_qt"], it["embalagens"] = emb.get((str(pe.get("codfornec")), str(it.get("codprod"))), (None, None))
+    return peds
+
+
+def gerar_pedidos(cid, pedidos):
+    """Grava os pedidos da cotação UMA vez: trava a cotação e, se já existem, devolve os que existem
+    (liberar duas vezes, ou dois cliques, nunca duplica). → [ids]."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("neg:cot-ped:" + str(cid),))
+        cur.execute("SELECT id FROM estoque_pedidos WHERE cotacao_id = %s ORDER BY id", (cid,))
+        ja = [r[0] for r in cur.fetchall()]
+        if ja:
+            return ja
+        ids = []
+        for d in pedidos:
+            cur.execute("""INSERT INTO estoque_pedidos (data_pedido, mes, comprador, codfornec, fornecedor, n_pedido, valor,
+                             valor_nf, prazo_dias, status, forma_pgto, obs, origem, cotacao_id)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'ABERTO',%s,%s,'COTACAO',%s) RETURNING id""",
+                        (d["data_pedido"], d["mes"], d.get("comprador"), d.get("codfornec"), d.get("fornecedor"),
+                         d["n_pedido"], d["valor"], d["valor_nf"], d.get("prazo_dias"), d.get("forma_pgto"), d.get("obs"), cid))
+            pid = cur.fetchone()[0]
+            for it in d["itens"]:
+                cur.execute("""INSERT INTO estoque_pedido_itens (pedido_id, codprod, descricao, qtunitcx, qtd, custo_unit, valor,
+                                 perc_ipi, perc_st) VALUES (%s,%s,%s,%s,%s,%s,%s,0,0)""",
+                            (pid, it["codprod"], it.get("descricao"), it.get("qtunitcx"), it["qtd"], it["custo_unit"], it["valor"]))
+            ids.append(pid)
+        return ids
+
+
+def pedido_email_registrar(pid, ok, info):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE estoque_pedidos SET email_status = %s, email_info = %s,
+                         email_enviado_em = CASE WHEN %s THEN now() ELSE email_enviado_em END,
+                         email_tentativas = COALESCE(email_tentativas, 0) + 1 WHERE id = %s""",
+                    ("enviado" if ok else "falhou", str(info or "")[:300], ok, pid))
+
+
+def pedido_vincular_erp(pid, numped):
+    """O pedido importado apareceu no ERP: liga os dois e o pedido da plataforma sai dos pendentes do
+    Orçamento (não conta duas vezes)."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("""UPDATE estoque_pedidos SET numped_winthor = %s, sincronizado_winthor = true
+                       WHERE id = %s AND origem = 'COTACAO'""", (str(numped), pid))
+        return cur.rowcount
+
+
 def fornecedor_fichas(cods):
     """{codfornec: ficha} dos fornecedores pedidos (só os que têm ficha)."""
     if not cods:
@@ -658,6 +733,52 @@ def cotacao_por_token(token):
 def cotacao_marcar_aberto(forn_id):
     with _conn() as c, c.cursor() as cur:
         cur.execute("UPDATE neg_cotacao_forn SET aberto_em = COALESCE(aberto_em, now()) WHERE id = %s", (forn_id,))
+
+
+# ───────────── Portal do Fornecedor (fase A): SEMPRE filtrado pelos fornecedores do contato ─────────────
+def cotacao_por_convite(cfid, codfornecs):
+    """(cotação, fornecedor) do convite `cfid` — só se o fornecedor for um dos do contato."""
+    cods = [int(x) for x in codfornecs or []]
+    if not cods:
+        return None, None
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("SELECT * FROM neg_cotacao_forn WHERE id = %s AND codfornec = ANY(%s)", (cfid, cods))
+        f = cur.fetchone()
+        if not f:
+            return None, None
+        cur.execute("SELECT * FROM neg_cotacao WHERE id = %s", (f["cotacao_id"],))
+        return _iso(dict(cur.fetchone())), _iso(dict(f))
+
+
+def portal_cotacoes(codfornecs, dias=60):
+    """Convites dos fornecedores do contato (abertas e as encerradas recentes). Só o que é do convite:
+    título, prazo, nº de itens, situação da PRÓPRIA proposta — nada de outro fornecedor."""
+    cods = [int(x) for x in codfornecs or []]
+    if not cods:
+        return []
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT f.id AS cfid, f.codfornec, f.fornecedor, f.respondido_em, f.revogado_em, f.versao,
+                              c.id, c.titulo, c.prazo, c.encerra_em, c.status, c.encerrada_em, c.criado_em,
+                              (SELECT count(*) FROM neg_cotacao_item i WHERE i.cotacao_id = c.id) AS n_itens
+                         FROM neg_cotacao_forn f JOIN neg_cotacao c ON c.id = f.cotacao_id
+                        WHERE f.codfornec = ANY(%s) AND (c.status = 'aberta' OR c.criado_em > now() - %s * interval '1 day')
+                        ORDER BY c.status = 'aberta' DESC, COALESCE(c.encerra_em, c.prazo::timestamptz), c.id DESC""",
+                    (cods, dias))
+        return [_iso(dict(r)) for r in cur.fetchall()]
+
+
+def portal_pedidos(codfornecs, dias=90):
+    """Pedidos de cotação recebidos pelos fornecedores do contato."""
+    cods = [int(x) for x in codfornecs or []]
+    if not cods:
+        return []
+    with _conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT p.id, p.n_pedido, p.codfornec, p.fornecedor, p.data_pedido, p.valor_nf, p.cotacao_id,
+                              c.titulo AS cotacao
+                         FROM estoque_pedidos p LEFT JOIN neg_cotacao c ON c.id = p.cotacao_id
+                        WHERE p.origem = 'COTACAO' AND p.codfornec = ANY(%s) AND p.data_pedido > now() - %s * interval '1 day'
+                        ORDER BY p.data_pedido DESC, p.id DESC""", (cods, dias))
+        return [_iso(dict(r)) for r in cur.fetchall()]
 
 
 # ───────────── conferência com o ERP (fase 4) ─────────────

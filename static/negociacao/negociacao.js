@@ -1026,10 +1026,65 @@
             <td>${esc(x.comprador || '—')}</td><td class="${x.vencida ? 'neg-ruim' : ''}">${dataBR(x.prazo)}</td>
             <td class="r num">${int(x.n_itens)}</td><td class="r num">${int(x.n_resp)} de ${int(x.n_forn)}</td>
             <td>${situCot(x)}</td></tr>`).join('')}
-          </tbody></table></div>` : `<div class="empty">Nenhuma cotação ainda.${c.papel !== 'leitura' ? ' Comece por <b>＋ Nova cotação</b>.' : ''}</div>`}`;
+          </tbody></table></div>` : `<div class="empty">Nenhuma cotação ainda.${c.papel !== 'leitura' ? ' Comece por <b>＋ Nova cotação</b>.' : ''}</div>`}
+        <div class="panel" id="portal-contatos" style="margin-top:16px"><div class="muted neg-mini">Carregando os fornecedores no portal…</div></div>`;
       const nv = $('#cot-nova'); if (nv) nv.onclick = () => novaCotacao(c);
+      pintarContatos(c);
       el.querySelectorAll('[data-cot]').forEach(tr => { tr.onclick = () => abrirCotacao(+tr.dataset.cot); tr.onkeydown = e => { if (e.key === 'Enter') abrirCotacao(+tr.dataset.cot); }; });
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as cotações (${esc(e.message)}).</div>`; }
+  }
+
+  // ── Portal do Fornecedor: quem do fornecedor entra (fase A) ──
+  async function pintarContatos(c) {
+    const el = $('#portal-contatos'); if (!el) return;
+    let L = [];
+    try { L = (await getJSON('/negociacao/api/portal/contatos')).contatos || []; }
+    catch (e) { el.innerHTML = `<div class="muted neg-mini">Portal indisponível (${esc(e.message)}).</div>`; return; }
+    const pode = c.papel !== 'leitura';
+    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px"><div><h3 style="margin:0">Fornecedores no portal <span class="muted">${L.filter(x => x.ativo).length || ''}</span></h3>
+        <div class="muted neg-mini">Quem do fornecedor entra em <b>${esc(location.host)}/fornecedor</b> com o próprio e-mail (sem senha) para responder as cotações e baixar os pedidos. Um representante pode atender vários fornecedores.</div></div>
+        ${pode ? '<button class="btn sm primary" id="pc-novo">＋ Contato</button>' : ''}</div>
+      ${L.length ? `<div class="tbl-wrap" style="margin-top:10px"><table class="neg-tabela"><thead><tr><th>Contato</th><th>Fornecedores</th><th>Último acesso</th><th>Situação</th></tr></thead><tbody>
+        ${L.map(x => `<tr class="${pode ? 'neg-linha' : ''}" data-pc="${x.id}" tabindex="0"><td><b>${esc(x.nome || x.email)}</b><div class="neg-sub">${esc(x.email)}${x.telefone ? ' · ' + esc(x.telefone) : ''}</div></td>
+          <td class="neg-mini">${x.fornecedores.map(f => esc(f.fornecedor || f.codfornec)).join(' · ')}</td>
+          <td class="neg-mini">${x.ultimo_acesso ? dataBR(x.ultimo_acesso) + ' ' + horaCurta(x.ultimo_acesso) : '<span class="muted">nunca entrou</span>'}</td>
+          <td>${x.ativo ? '<span class="neg-st s-fechada">ativo</span>' : '<span class="neg-st">desativado</span>'}</td></tr>`).join('')}</tbody></table></div>`
+        : '<div class="muted neg-mini" style="margin-top:10px">Ninguém cadastrado ainda. Enquanto isso, o link avulso de cada cotação continua funcionando.</div>'}`;
+    const nb = $('#pc-novo'); if (nb) nb.onclick = () => editarContato(c, null);
+    if (pode) el.querySelectorAll('[data-pc]').forEach(tr => { const ir = () => editarContato(c, L.find(x => x.id === +tr.dataset.pc)); tr.onclick = ir; tr.onkeydown = e => { if (e.key === 'Enter') ir(); }; });
+  }
+
+  function editarContato(c, ct) {
+    const F = new Map((ct ? ct.fornecedores : []).map(f => [f.codfornec, f]));
+    telaCot(`<div class="neg-tela-topo"><div><h2 class="neg-h">${ct ? 'Contato no portal' : 'Novo contato no portal'}</h2>
+        <div class="muted">Só entra quem estiver aqui e ativo. Ele vê apenas as cotações e os pedidos dos fornecedores marcados — nunca estoque, preço de venda ou oferta de outro fornecedor.</div></div>
+        <button class="btn" id="pc-fechar">✕ Fechar</button></div>
+      <div class="neg-cot-form"><div class="neg-campos">
+        <label><span class="neg-lbl">E-mail (é com ele que entra)</span><input type="email" id="pc-email" maxlength="200" value="${esc(ct ? ct.email : '')}" placeholder="vendedor@distribuidor.com.br"></label>
+        <label><span class="neg-lbl">Nome</span><input type="text" id="pc-nome" maxlength="120" value="${esc(ct && ct.nome || '')}"></label>
+        <label><span class="neg-lbl">Telefone (opcional)</span><input type="text" id="pc-tel" maxlength="40" value="${esc(ct && ct.telefone || '')}"></label>
+        ${ct ? `<label><span class="neg-lbl">Situação</span><select id="pc-ativo" class="fb-control"><option value="1" ${ct.ativo ? 'selected' : ''}>ativo</option><option value="0" ${ct.ativo ? '' : 'selected'}>desativado (sai na hora)</option></select></label>` : ''}
+      </div>
+      <div class="panel"><h3>Fornecedores que ele atende</h3>
+        <div class="neg-busca-l"><input type="text" id="pc-forn" class="search" placeholder="buscar fornecedor…" autocomplete="off"><div id="pc-forn-res" class="neg-sugestoes"></div></div>
+        <div id="pc-forns" class="neg-chips-forn"></div></div></div>
+      <div class="neg-rodape"><button class="btn" id="pc-cancelar">Cancelar</button><button class="btn primary" id="pc-salvar">Salvar</button></div>`);
+    const pintar = () => {
+      $('#pc-forns').innerHTML = F.size ? [...F.values()].map(f => `<span class="neg-chip-f">${esc(f.fornecedor || f.codfornec)} <a href="#" data-tira="${f.codfornec}" title="Tirar">✕</a></span>`).join('') : '<span class="muted neg-mini">Nenhum ainda.</span>';
+      $('#pc-forns').querySelectorAll('[data-tira]').forEach(a => a.onclick = e => { e.preventDefault(); F.delete(+a.dataset.tira); pintar(); });
+    };
+    pintar();
+    typeahead($('#pc-forn'), $('#pc-forn-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
+      x => `<b>${esc(x.fornecedor)}</b> <span class="muted">${x.codfornec}</span>`, x => { F.set(x.codfornec, x); pintar(); });
+    const volta = () => { fecharCot(); renderCotacoes(); };
+    $('#pc-fechar').onclick = $('#pc-cancelar').onclick = volta;
+    $('#pc-salvar').onclick = async () => {
+      const corpo = { email: $('#pc-email').value.trim(), nome: $('#pc-nome').value.trim(), telefone: $('#pc-tel').value.trim(),
+                      ativo: $('#pc-ativo') ? $('#pc-ativo').value === '1' : true, fornecedores: [...F.keys()].map(k => ({ codfornec: k })) };
+      try { await enviar('/negociacao/api/portal/contatos' + (ct ? '/' + ct.id : ''), corpo, ct ? 'PUT' : 'POST'); toast('Contato salvo ✓'); volta(); }
+      catch (e) { toast(e.message, true); }
+    };
+    if (!ct) $('#pc-email').focus();
   }
 
   // tela cheia própria das cotações (a de negociação tem o seu estado em F)
@@ -1207,10 +1262,34 @@
       ${(alt.redistribuidos || []).length ? `<div class="d-sec">Itens que mudaram de fornecedor pela regra do mínimo ou do frete</div><ul class="neg-dif">${alt.redistribuidos.map(r => `<li><b>${esc(r.descricao || '')}</b>: ${esc(r.texto)}</li>`).join('')}</ul>` : ''}
       ${(alt.pendencias || []).length ? `<div class="d-sec">Pendências (não viram pedido)</div><ul class="neg-dif">${alt.pendencias.map(p => `<li><b>${esc(p.descricao || p.codprod)}</b>: ${esc(p.motivo)}</li>`).join('')}</ul>` : ''}
       ${lib}${esperando}${vai}
+      ${A.status === 'liberada' ? pedidosHTML(j) : ''}
       <div class="neg-link-b" style="margin-top:12px;justify-content:flex-end">
         ${A.pode_mexer ? '<button class="btn sm" id="apu-refazer" title="Recalcula com as propostas e preços atuais">Apurar de novo</button>' : ''}
         ${botao ? `<button class="btn primary" id="apu-liberar">${botao}</button>` : ''}</div>
     </div>`;
+  }
+
+  /* Pedidos gerados pela cotação liberada (fase D): e-mail ao fornecedor, PDF, planilha de importação
+     do ERP (a mesma do Gestão de Estoque) e a volta do ERP — quando o pedido importado aparece lá, o
+     comprador confirma e ele sai dos pendentes do Orçamento. */
+  function pedidosHTML(j) {
+    const P = j.pedidos || [];
+    if (!P.length) return '<div class="muted neg-mini" style="margin-top:10px">Nenhum pedido gerado.</div>';
+    const mail = pe => pe.email_status === 'enviado' ? `<span class="neg-st s-fechada" title="${esc(pe.email_para || '')}">e-mail enviado ${dataBR(pe.email_enviado_em)} ${horaCurta(pe.email_enviado_em)}</span>`
+      : pe.email_status === 'falhou' ? `<span class="neg-st s-gestor" title="${esc(pe.email_info || '')}">e-mail não saiu</span><div class="neg-sub">${esc(pe.email_info || '')}</div>`
+      : '<span class="neg-st">e-mail não enviado</span>';
+    const erp = pe => !pe.no_erp ? '<span class="muted neg-mini">aguardando a importação no ERP</span>'
+      : pe.no_erp.estado === 'confirmado' ? `<span class="neg-st s-fechada">no ERP: nº ${pe.no_erp.numped}</span>`
+      : `<span class="neg-st s-conversa">provável no ERP: nº ${pe.no_erp.numped}</span> <button class="btn sm" data-erp-ok="${pe.id}" data-numped="${pe.no_erp.numped}">É este</button>`;
+    return `<div class="d-sec" style="margin-top:14px">Pedidos gerados</div>
+      <div class="tbl-wrap"><table class="neg-tab-res"><thead><tr><th>Pedido</th><th>Fornecedor</th><th class="r">Total</th><th>E-mail</th><th>ERP</th><th></th></tr></thead><tbody>
+      ${P.map(pe => `<tr><td><b>${esc(pe.n_pedido)}</b><div class="neg-sub">${pe.n_itens} ${pe.n_itens === 1 ? 'item' : 'itens'}</div></td><td>${esc(pe.fornecedor)}</td>
+        <td class="r num">${R0(pe.valor_nf)}</td><td>${mail(pe)}</td><td>${erp(pe)}</td>
+        <td class="r" style="white-space:nowrap"><a class="btn sm" target="_blank" rel="noopener" href="/negociacao/api/cotacoes/${j.cotacao.id}/pedidos/${pe.id}.pdf">PDF</a>
+          <a class="btn sm" href="/estoque/api/pedidos/${pe.id}.xlsx" title="Planilha de importação do pedido no ERP">Planilha do ERP</a>
+          ${j.pode_mexer ? `<button class="btn sm" data-reenviar="${pe.id}">${pe.email_status === 'enviado' ? 'Reenviar' : 'Enviar'} e-mail</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="muted neg-mini" style="margin-top:6px">Importe a planilha no ERP. Quando o pedido aparecer lá, confirme com "É este": ele deixa de contar como pendente no Orçamento.</div>`;
   }
 
   async function abrirCotacao(id) {
@@ -1244,9 +1323,10 @@
           <td class="r">${l.melhor_forn && c.papel !== 'leitura' ? `<button class="btn sm" data-neg-item="${l.item_id}">Negociar</button>` : ''}</td></tr>`).join('')}
         <tr class="neg-cot-tot"><td colspan="3"><b>Total</b> <span class="muted">(só os itens que concorrem, sem frete)</span></td>${colF.map(f => `<td class="r num"><b>${f.total ? R0(f.total) : '—'}</b><div class="neg-sub">${f.n_cotados} de ${m.itens.length}${f.pedido_minimo ? ' · mín. ' + R0(f.pedido_minimo) : ''}</div></td>`).join('')}<td></td></tr>
       </tbody></table></div></div>
-      <div class="panel"><h3>Fornecedores</h3>
+      <div class="panel"><h3 style="display:flex;justify-content:space-between;align-items:center;gap:10px">Fornecedores
+        ${mexe && Object.keys(j.portal || {}).length ? '<button class="btn sm" id="cot-avisar" title="Manda um e-mail aos contatos do portal dos fornecedores que ainda podem responder">Avisar pelo portal</button>' : ''}</h3>
         ${F2.map(f => { const pf = colF.find(x => x.id === f.id) || {}; return `<div class="neg-cot-f" data-fid="${f.id}">
-          <div><b>${esc(f.fornecedor)}</b> ${situ(f)}${f.versao > 1 ? ` <span class="muted neg-mini">versão ${f.versao}</span>` : ''}<div class="neg-sub">${[
+          <div><b>${esc(f.fornecedor)}</b> ${situ(f)}${f.versao > 1 ? ` <span class="muted neg-mini">versão ${f.versao}</span>` : ''}${(j.portal || {})[f.codfornec] ? ` <span class="neg-tag" title="contatos ativos no Portal do Fornecedor">${j.portal[f.codfornec]} no portal</span>` : ''}<div class="neg-sub">${[
             f.pedido_minimo != null ? 'mínimo ' + (f.pedido_minimo ? R0(f.pedido_minimo) : 'nenhum') : 'sem pedido mínimo definido',
             f.respondido_em ? (f.sem_frete ? 'sem frete' : f.frete != null ? 'frete ' + R0(f.frete) : 'frete não informado') : '',
             f.condicao_pgto ? esc(f.condicao_pgto) : '', f.prazo_dias != null ? 'entrega em ' + f.prazo_dias + ' dias' : '',
@@ -1263,13 +1343,33 @@
       if (!confirm('Encerrar agora e apurar? Os links param de aceitar proposta (quem ainda não respondeu fica de fora).')) return;
       try { await enviar(`/negociacao/api/cotacoes/${id}/apurar`, { encerrar: true }); recarregar(); } catch (e) { toast(e.message, true); }
     };
+    const av = $('#cot-avisar'); if (av) av.onclick = async () => {
+      av.disabled = true;
+      try {
+        const r = await enviar(`/negociacao/api/cotacoes/${id}/avisar-portal`, {});
+        const sem = r.sem_contato && r.sem_contato.length ? ` Sem contato no portal: ${r.sem_contato.join(', ')} (mande o link).` : '';
+        toast(r.enviados ? `Aviso enviado a ${r.enviados} contato(s).${sem}` : `Nenhum e-mail saiu${r.motivo ? ': ' + r.motivo : ''}.${sem}`, !r.enviados);
+      } catch (e) { toast(e.message, true); }
+      av.disabled = false;
+    };
     const rf = $('#apu-refazer'); if (rf) rf.onclick = async () => { try { await enviar(`/negociacao/api/cotacoes/${id}/apurar`, {}); toast('Apurada de novo ✓'); recarregar(); } catch (e) { toast(e.message, true); } };
     t.querySelectorAll('[data-alt]').forEach(ch => ch.onclick = async () => { try { await enviar(`/negociacao/api/cotacoes/${id}/escolher`, { alternativa: +ch.dataset.alt }); recarregar(); } catch (e) { toast(e.message, true); } });
+    t.querySelectorAll('[data-reenviar]').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try { await enviar(`/negociacao/api/cotacoes/${id}/pedidos/${b.dataset.reenviar}/reenviar`, {}); toast('E-mail enviado ✓'); recarregar(); }
+      catch (e) { toast(e.message, true); b.disabled = false; }
+    });
+    t.querySelectorAll('[data-erp-ok]').forEach(b => b.onclick = async () => {
+      try { await enviar(`/negociacao/api/cotacoes/${id}/pedidos/${b.dataset.erpOk}/erp`, { numped: +b.dataset.numped }); toast('Ligado ao pedido do ERP ✓'); recarregar(); }
+      catch (e) { toast(e.message, true); }
+    });
     const lb = $('#apu-liberar'); if (lb) lb.onclick = async () => {
       lb.disabled = true;
       try {
         const r = await enviar(`/negociacao/api/cotacoes/${id}/liberar`, {});
-        toast(r.status === 'aguardando_gestor' ? 'Enviada ao gestor: passa da alçada ou do orçamento' : 'Pedidos liberados ✓', r.status === 'aguardando_gestor');
+        const falhas = (r.emails || []).filter(x => !x.enviado);
+        toast(r.status === 'aguardando_gestor' ? 'Enviada ao gestor: passa da alçada ou do orçamento'
+          : falhas.length ? `Pedidos gerados. ${falhas.length} e-mail(s) não saíram: veja abaixo.` : 'Pedidos gerados e enviados ✓', r.status === 'aguardando_gestor' || !!falhas.length);
         recarregar();
       } catch (e) { toast(e.message, true); lb.disabled = false; }
     };

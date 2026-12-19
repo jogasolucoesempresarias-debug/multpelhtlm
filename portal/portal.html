@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<!-- ícone embutido: sem ele o navegador pede /favicon.ico ao app -->
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Portal do fornecedor</title>
+<!--
+  Portal do Fornecedor (portal/routes.py). Uma página só, três telas:
+    1. entrar: o vendedor digita o e-mail e recebe o link (resposta sempre igual);
+    2. o link do e-mail (/fornecedor/entrar/<código>): um botão "Entrar" — abrir não gasta o link;
+    3. início: as cotações e os pedidos dos fornecedores que ele atende.
+  Autocontida (CSS e JS inline), como a tela de proposta: quem abre é de fora e no celular.
+-->
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --linha:#e3e6eb; --texto:#14181f; --suave:#5b6472; --acento:#0b6bcb;
+          --ok:#0f7a4a; --ok-fundo:#e3f4ea; --erro:#b42318; --erro-fundo:#fdecea; --alerta:#8a5300; --alerta-fundo:#fff4e0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { background: var(--bg); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { background: var(--card); border-bottom: 1px solid var(--linha); padding: 18px 18px 14px; }
+  header .dentro { max-width: 720px; margin: 0 auto; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .empresa { font-size: .8rem; color: var(--suave); text-transform: uppercase; letter-spacing: .4px; }
+  h1 { font-size: 1.25rem; margin: 4px 0 4px; }
+  h2 { font-size: 1rem; margin: 22px 0 8px; }
+  .meta { font-size: .9rem; color: var(--suave); }
+  main { max-width: 720px; margin: 0 auto; padding: 14px; }
+  .aviso { border-radius: 12px; padding: 12px 14px; margin: 0 0 12px; font-size: .92rem; }
+  .aviso.ok { background: var(--ok-fundo); color: var(--ok); }
+  .aviso.erro { background: var(--erro-fundo); color: var(--erro); }
+  .aviso.info { background: #e8f1fb; color: #0b4a8a; }
+  .cartao { background: var(--card); border: 1px solid var(--linha); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
+  .cartao.clica { cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+  .cartao.clica:hover { border-color: var(--acento); }
+  .nome { font-weight: 600; }
+  .sub { font-size: .86rem; color: var(--suave); margin-top: 2px; }
+  .etq { display: inline-block; font-size: .76rem; font-weight: 600; border-radius: 999px; padding: 2px 9px; margin-top: 6px; }
+  .etq.pend { background: var(--alerta-fundo); color: var(--alerta); }
+  .etq.ok { background: var(--ok-fundo); color: var(--ok); }
+  .etq.fim { background: #eef0f3; color: var(--suave); }
+  .seta { color: var(--acento); font-weight: 600; white-space: nowrap; font-size: .92rem; }
+  label.t { display: block; font-size: .88rem; color: var(--suave); margin: 0 0 6px; }
+  input[type=email] { width: 100%; font: inherit; font-size: 1.05rem; padding: 13px 12px; border: 1px solid #c8cdd5; border-radius: 10px; background: #fff; color: var(--texto); margin-bottom: 12px; }
+  input:focus { outline: 2px solid var(--acento); border-color: var(--acento); }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; cursor: pointer; }
+  button.largo { width: 100%; }
+  button.leve { background: #eef2f7; color: var(--texto); padding: 8px 14px; font-size: .88rem; }
+  button:disabled { opacity: .5; }
+  .vazio { text-align: center; color: var(--suave); padding: 22px 10px; font-size: .92rem; }
+  .forns { font-size: .86rem; color: var(--suave); }
+  a.pdf { color: var(--acento); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header><div class="dentro">
+  <div><div class="empresa" id="empresa">&nbsp;</div><h1 id="titulo">Portal do fornecedor</h1><div class="meta" id="meta"></div></div>
+  <button class="leve" id="sair" hidden>Sair</button>
+</div></header>
+<main>
+  <div id="aviso"></div>
+  <div id="tela"><div class="vazio">Carregando…</div></div>
+</main>
+<script>
+'use strict';
+(function () {
+  const $ = s => document.querySelector(s);
+  const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const dataBR = s => { if (!s) return ''; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
+  const quando = s => { if (!s) return ''; const d = new Date(s); return d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) + ' às ' + d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }); };
+  const aviso = (tipo, txt) => { $('#aviso').innerHTML = txt ? `<div class="aviso ${tipo}">${txt}</div>` : ''; };
+  const partes = location.pathname.split('/').filter(Boolean);       // ['fornecedor', 'entrar', '<código>']
+
+  async function api(url, corpo) {
+    const op = corpo === undefined ? { cache: 'no-store', credentials: 'same-origin' }
+      : { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) };
+    let r, j = {};
+    try { r = await fetch(url, op); } catch (e) { return { status: 0, j: { error: 'Sem conexão. Tente de novo.' } }; }
+    try { j = await r.json(); } catch (e) { /* sem corpo */ }
+    return { status: r.status, j };
+  }
+
+  // ── 1. entrar com o e-mail ──
+  function telaEntrar(msg) {
+    $('#titulo').textContent = 'Portal do fornecedor';
+    $('#meta').textContent = 'Cotações e pedidos do mercado, num lugar só.';
+    $('#sair').hidden = true;
+    const pre = new URLSearchParams(location.search).get('email') || '';
+    $('#tela').innerHTML = `<div class="cartao">
+        <label class="t" for="email">Seu e-mail de trabalho</label>
+        <input type="email" id="email" autocomplete="email" inputmode="email" placeholder="voce@empresa.com.br" value="${esc(pre)}">
+        <button class="largo" id="enviar">Enviar link de entrada</button>
+        <div class="sub" style="margin-top:10px">Sem senha: mandamos um link para o seu e-mail. Só entra o e-mail que o mercado cadastrou.</div>
+      </div>`;
+    if (msg) aviso('erro', esc(msg));
+    const ir = async () => {
+      const email = $('#email').value.trim();
+      if (!email) { aviso('erro', 'Digite o seu e-mail.'); return; }
+      $('#enviar').disabled = true;
+      const { status, j } = await api('/fornecedor/api/entrar', { email });
+      $('#enviar').disabled = false;
+      if (status !== 200) { aviso('erro', esc(j.error || 'Não foi possível agora. Tente de novo.')); return; }
+      aviso('ok', esc(j.mensagem) + ' Confira a caixa de entrada (e o spam) deste aparelho.');
+      $('#tela').innerHTML = `<div class="cartao"><div class="nome">Abra o e-mail e toque em "Entrar no portal".</div>
+          <div class="sub">Não chegou em 2 minutos? <a href="#" id="denovo">Pedir de novo</a>.</div></div>`;
+      $('#denovo').onclick = e => { e.preventDefault(); aviso('', ''); telaEntrar(); };
+    };
+    $('#enviar').onclick = ir;
+    $('#email').onkeydown = e => { if (e.key === 'Enter') ir(); };
+    if (!pre) $('#email').focus();
+  }
+
+  // ── 2. o link do e-mail: só um botão (abrir não gasta o link) ──
+  async function telaLink(codigo) {
+    $('#titulo').textContent = 'Entrar no portal';
+    const { j } = await api('/fornecedor/api/link/' + encodeURIComponent(codigo));
+    if (j.empresa) $('#empresa').textContent = j.empresa;
+    if (!j.valido) { history.replaceState(null, '', '/fornecedor/'); telaEntrar('Este link venceu ou já foi usado. Peça outro abaixo.'); return; }
+    $('#meta').textContent = 'Toque para entrar. O link serve uma vez.';
+    $('#tela').innerHTML = '<div class="cartao"><button class="largo" id="entrar">Entrar</button></div>';
+    $('#entrar').onclick = async () => {
+      $('#entrar').disabled = true;
+      const { status, j: r } = await api('/fornecedor/api/entrar/' + encodeURIComponent(codigo), {});
+      history.replaceState(null, '', '/fornecedor/');                // o código sai do histórico
+      if (status !== 200) { telaEntrar(r.error || 'Não foi possível entrar.'); return; }
+      inicio();
+    };
+  }
+
+  // ── 3. início ──
+  function situ(c) {
+    if (c.cancelado) return '<span class="etq fim">convite cancelado pelo comprador</span>';
+    if (c.aberta) return c.respondido_em ? `<span class="etq ok">proposta enviada${c.versao > 1 ? ' (versão ' + c.versao + ')' : ''} · dá para alterar até o prazo</span>` : '<span class="etq pend">esperando a sua proposta</span>';
+    return c.respondido_em ? '<span class="etq fim">encerrada · proposta enviada</span>' : '<span class="etq fim">encerrada sem proposta</span>';
+  }
+  const prazoTxt = c => c.encerra_em ? quando(c.encerra_em) : dataBR(c.prazo);
+
+  async function inicio() {
+    const { status, j } = await api('/fornecedor/api/inicio');
+    if (status === 401) { telaEntrar(); return; }
+    if (status !== 200) { $('#tela').innerHTML = `<div class="vazio">${esc(j.error || 'Não foi possível abrir agora.')}</div>`; return; }
+    aviso('', '');
+    $('#empresa').textContent = j.empresa;
+    $('#titulo').textContent = 'Olá' + (j.nome ? ', ' + j.nome.split(' ')[0] : '');
+    $('#meta').innerHTML = `<span class="forns">Você atende: ${j.fornecedores.map(f => esc(f.fornecedor || ('fornecedor ' + f.codfornec))).join(' · ')}</span>`;
+    $('#sair').hidden = false;
+    const neg = (j.secoes || {}).negociacao;
+    let html = '';
+    if (neg && !neg.erro) {
+      const abertas = neg.cotacoes.filter(c => c.aberta), outras = neg.cotacoes.filter(c => !c.aberta);
+      html += `<h2>Cotações abertas</h2>` + (abertas.length ? abertas.map(c => `<a class="cartao clica" href="/fornecedor/cotacao/${c.cfid}">
+          <div><div class="nome">${esc(c.titulo)}</div><div class="sub">${esc(c.fornecedor)} · ${c.n_itens} ${c.n_itens === 1 ? 'produto' : 'produtos'} · responda até ${prazoTxt(c)}</div>${situ(c)}</div>
+          <span class="seta">${c.respondido_em ? 'Ver ou alterar' : 'Responder'} ›</span></a>`).join('')
+        : '<div class="cartao vazio">Nenhuma cotação aberta agora. Quando o mercado convidar, ela aparece aqui.</div>');
+      html += `<h2>Pedidos recebidos</h2>` + (neg.pedidos.length ? neg.pedidos.map(p => `<div class="cartao clica" style="cursor:default">
+          <div><div class="nome">Pedido ${esc(p.n_pedido)}</div><div class="sub">${esc(p.fornecedor)} · ${dataBR(p.data)}${p.cotacao ? ' · cotação ' + esc(p.cotacao) : ''}</div></div>
+          <div style="text-align:right"><div class="num nome">${p.valor != null ? brl(p.valor) : ''}</div><a class="pdf" href="/fornecedor/api/pedidos/${p.id}.pdf" target="_blank" rel="noopener">PDF</a></div></div>`).join('')
+        : '<div class="cartao vazio">Nenhum pedido de cotação ainda.</div>');
+      if (outras.length) html += `<h2>Cotações encerradas</h2>` + outras.map(c => `<div class="cartao">
+          <div class="nome">${esc(c.titulo)}</div><div class="sub">${esc(c.fornecedor)} · encerrou em ${c.encerrada_em ? quando(c.encerrada_em) : prazoTxt(c)}</div>${situ(c)}</div>`).join('');
+    }
+    $('#tela').innerHTML = html || '<div class="cartao vazio">Nada por aqui ainda.</div>';
+  }
+
+  $('#sair').onclick = async () => { await api('/fornecedor/api/sair', {}); aviso('ok', 'Você saiu do portal.'); telaEntrar(); };
+
+  if (partes[1] === 'entrar' && partes[2]) telaLink(partes[2]);
+  else inicio();
+})();
+</script>
+</body>
+</html>

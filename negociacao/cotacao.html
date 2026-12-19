@@ -66,6 +66,7 @@
   button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 13px 20px; background: var(--acento); color: #fff; cursor: pointer; }
   button:disabled { opacity: .5; }
   .vazio { text-align: center; color: var(--suave); padding: 40px 10px; }
+  .voltar { display: inline-block; margin-bottom: 6px; color: var(--acento); font-weight: 600; text-decoration: none; font-size: .9rem; }
   @media (max-width: 480px) { .grade { grid-template-columns: 1fr 1fr; } .grade .campo:first-child { grid-column: 1 / -1; } .extra .linha2 { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -109,6 +110,10 @@
 (function () {
   const token = location.pathname.split('/').filter(Boolean)[1] || '';
   const base = window.COT_BASE || ('/cotacao/' + encodeURIComponent(token));
+  if (window.COT_VOLTAR) {                                    // aberta pelo Portal do Fornecedor
+    const v = document.createElement('a'); v.href = window.COT_VOLTAR; v.className = 'voltar'; v.textContent = '‹ Voltar ao portal';
+    document.querySelector('header').prepend(v);
+  }
   const $ = s => document.querySelector(s);
   const esc = s => (s == null ? '' : String(s)).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const brl = v => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });

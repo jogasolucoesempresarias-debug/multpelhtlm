@@ -941,6 +941,42 @@ alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que
     comprador vai ao gestor ("Precisa de você"); liberada, ninguém refaz nem troca a opção.
   - Gates: `tests/test_negociacao_apuracao.py` (os testes de aceite da especificação, ao pé da letra) e
     `tests/test_negociacao_apuracao_api.py`.
+- **Pedidos da cotação (fase D):** liberada a apuração, sai **um pedido por fornecedor contemplado**,
+  gravado como pedido da plataforma (`estoque_pedidos`, origem `COTACAO`, `cotacao_id`; número
+  `C<cotação>-<n>`). Gerar é idempotente (trava `pg_advisory_xact_lock` por cotação): liberar duas
+  vezes ou dois cliques nunca duplicam. Quantidade sempre em unidades (a efetiva, já na embalagem); a
+  embalagem do fornecedor vem da alternativa escolhida, que não muda depois de liberada.
+  - **PDF** próprio (`negociacao/pedidos.py`, reportlab) e a **planilha do ERP** que já existia
+    (`/estoque/api/pedidos/<id>.xlsx`, layout Winthor) — o app **nunca escreve no banco do ERP**.
+  - **E-mail ao fornecedor** com o PDF anexo, pelo Resend (`RESEND_API_KEY`), para o e-mail de pedidos
+    da cotação/ficha. Sem chave ou sem e-mail, o pedido é gerado mesmo assim e a tela mostra "e-mail não
+    saiu" com o motivo; "Enviar e-mail" reenvia o **mesmo** pedido. Em teste (`PYTEST_CURRENT_TEST`)
+    nunca envia, mesmo com chave no `.env`.
+  - **ERP:** o pedido fica "aguardando a importação"; quando aparece um pedido parecido no ERP
+    (`core.casar_pedido`), a tela sugere e o comprador confirma com "É este" — aí ganha `numped_winthor`
+    e sai dos pendentes do Orçamento (não conta duas vezes).
+  - Gates: `tests/test_negociacao_pedidos_cot.py` e `tests/test_negociacao_pedidos_cot_api.py`.
+- **Portal do Fornecedor (fase A) — `/fornecedor/`**, pacote `portal/`, compartilhado com o
+  Agendamento (ligado quando `negociacao` ou `agendamento` está no `MODULOS`; senão 404).
+  - **Quem entra**: o *contato* (vendedor, representante) que o comprador cadastra na aba Cotações →
+    "Fornecedores no portal", ligado a um ou mais fornecedores (`portal_contato`, `portal_vinculo`).
+    Desativar ou trocar o e-mail derruba as sessões na hora.
+  - **Entrar sem senha**: digita o e-mail → resposta SEMPRE igual ("se estiver cadastrado, enviamos")
+    e o e-mail sai em segundo plano → link de 15 minutos, **uso único**, só o hash no banco
+    (`portal_token`) → a página do link tem o botão "Entrar" (abrir não gasta o link: antivírus de
+    e-mail que abre links não queima o acesso) → sessão própria de 12 h (`portal_sessao`, cookie
+    `joga_fornecedor` HttpOnly/Lax, caminho `/fornecedor`, Secure em produção). **A sessão do app nunca
+    é criada** (`_sessao_expira` e `_guard_comercial` pulam `/fornecedor`).
+  - Freios: limite por IP (último X-Forwarded-For) e 3 links por e-mail a cada 15 min; POST com Origin
+    de outro site → 403; cabeçalhos no-store/noindex/no-referrer/DENY/CSP.
+  - **O vendedor vê** (`negociacao/portal_fornecedor.py`, pendurado no portal por `registrar_secao`):
+    cotações abertas e encerradas dos fornecedores dele, a mesma tela de proposta do link avulso
+    (`cotacao.html` com `window.COT_BASE`, mesma validação) e os pedidos recebidos com o PDF. Convite ou
+    pedido de outro fornecedor responde 404. Nada de estoque, giro, preço de venda ou concorrente.
+  - **"Avisar pelo portal"** na cotação: e-mail aos contatos dos convidados que ainda podem responder,
+    com o endereço do portal e o e-mail preenchido — **sem código de acesso**. O link avulso continua.
+  - E-mail pelo envio compartilhado `envio_email.py` (Resend; sem chave não envia; teste nunca envia).
+  - Gate: `tests/test_portal_fornecedor.py`.
 - **Demo de supermercado:** `docker-compose.demo-mercado.yml` + `DEMO_PERFIL=mercado` no gerador
   (2 lojas, 4 compradores por setor, fornecedor de uma categoria só) e
   `_seed_demo/seed_mercado_demo.py` (gestor@, comprador@, comprador2@). Sem a env o gerador sai

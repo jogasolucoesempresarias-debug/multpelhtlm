@@ -73,8 +73,9 @@ app.config.update(
 def _sessao_expira():
     """Antes a sessão não expirava nunca. Passa a durar 12h, renovando a cada uso — quem está
     trabalhando não é deslogado, quem esqueceu o navegador aberto perde a sessão."""
-    # A página pública da cotação (fornecedor, sem login) não cria sessão nem grava cookie.
-    if request.path.startswith('/cotacao/'):
+    # A página pública da cotação e o Portal do Fornecedor (sem login do app) não criam sessão
+    # do app nem gravam o cookie dela: o portal tem a sessão própria (portal/routes.py).
+    if request.path.startswith(('/cotacao/', '/fornecedor/')) or request.path == '/fornecedor':
         return
     session.permanent = True
 
@@ -389,6 +390,16 @@ if agendamento_bp is not None:
     agendamento_bp.before_request(_guard_agendamento)
     app.register_blueprint(agendamento_bp)
 
+# ── Portal do Fornecedor (/fornecedor) — compartilhado pela Negociação e pelo Agendamento ──
+# SEM a guarda de login do app, de propósito: o vendedor entra pelo e-mail e tem sessão própria;
+# a guarda do portal responde 404 quando nenhum módulo que o usa está ligado. Importado DEPOIS da
+# Negociação, que pendura nele as cotações e os pedidos. Import tolerante a falha, como os outros.
+try:
+    from portal import bp as portal_bp
+    app.register_blueprint(portal_bp)
+except Exception as _e_portal:                                     # noqa: BLE001
+    print(f"[MODULOS] Portal do Fornecedor indisponível ({_e_portal}) — /fornecedor responde 404.")
+
 
 # ── Guarda de módulo do Comercial ──
 # O Comercial tem ~92 rotas declaradas direto no app (não é blueprint), então não dá pra
@@ -437,7 +448,9 @@ def _guard_comercial():
     # /negociacao é parte do Compras: quem guarda é o blueprint dele (módulo + login + área).
     # /cotacao/<código> é a página pública do fornecedor: guarda própria (negociacao/publico.py).
     # /agendamento é módulo próprio da tela inicial: guarda no blueprint dele (módulo + login + área).
-    if _rota_neutra(p) or p.startswith('/static/') or p.startswith(('/estoque', '/negociacao', '/cotacao/', '/agendamento')):
+    # /fornecedor é o Portal do Fornecedor: guarda e sessão próprias (portal/routes.py).
+    if (_rota_neutra(p) or p.startswith('/static/') or p == '/fornecedor'
+            or p.startswith(('/estoque', '/negociacao', '/cotacao/', '/agendamento', '/fornecedor/'))):
         return
 
     # 1) Módulo não contratado nesta instância

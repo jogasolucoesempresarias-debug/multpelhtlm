@@ -835,12 +835,14 @@ def api_cotacao(cid):
         apu = store.apuracao_obter(cid)
         cot = store.cotacao_obter(cid)
     return jsonify({"ok": True, "apuracao": _apuracao_para_tela(apu, cot, q),
+                    "pedidos": _pedidos_para_tela(cid, cot, apu) if apu and apu["status"] == "liberada" else [],
                     "cotacao": {**{k: v for k, v in cot.items() if k not in ("itens", "fornecedores", "precos")},
                                             "filial_nome": _nome_filial(cot["codfilial"]) if cot.get("codfilial") else None},
                     "fornecedores": cot["fornecedores"], "teto_sobra_pct": _teto_sobra(),
                     "comparativo": core.comparativo(cot["itens"], cot["fornecedores"], cot["precos"], _teto_sobra(),
                                                     cot.get("prazo_max_dias"), agora.date()),
                     "aberta": core.cotacao_aceita_resposta(cot, {"id": 0}, agora),
+                    "portal": _contatos_por_fornecedor([f["codfornec"] for f in cot["fornecedores"]]),
                     "pode_mexer": q["papel"] == "gestor" or q["codcomprador"] == cot.get("codcomprador")})
 
 
@@ -888,6 +890,131 @@ def api_cotacao_revogar(cid, fid):
         return _erro("Fornecedor não está nesta cotação.", 404)
     store.log(q["id"], "negociacao:cotacao_revogada", {"cotacao": cid, "forn": fid})
     return jsonify({"ok": True})
+
+
+# ───────────────────────── Portal do Fornecedor (fase A): quem entra ─────────────────────────
+def _portal_store():
+    from portal import store as PS
+    return PS if PS.garantir() else None
+
+
+def _contatos_por_fornecedor(cods):
+    """{codfornec: nº de contatos ATIVOS no portal} — para a tela da cotação."""
+    PS = _portal_store()
+    if not PS or not cods:
+        return {}
+    out = {}
+    for ct in PS.contatos_listar(cods):
+        if ct["ativo"]:
+            for f in ct["fornecedores"]:
+                out[str(f["codfornec"])] = out.get(str(f["codfornec"]), 0) + 1
+    return out
+
+
+def _encerra_txt(cot):
+    """"21/12/2026 às 17:00" (hora de Brasília); cotação antiga só com data → "21/12/2026"."""
+    enc = cot.get("encerra_em")
+    if enc:
+        d = (datetime.fromisoformat(enc) if isinstance(enc, str) else enc).astimezone(core.BRT)
+        return d.strftime("%d/%m/%Y às %H:%M")
+    p = core._dia(cot.get("prazo"))
+    return p.strftime("%d/%m/%Y") if p else ""
+
+
+@bp.route("/api/portal/contatos")
+def api_portal_contatos():
+    _quem()
+    PS = _portal_store()
+    if not PS:
+        return _erro("Portal indisponível agora.", 503)
+    return jsonify({"ok": True, "contatos": PS.contatos_listar()})
+
+
+def _contato_do_corpo(b):
+    """Valida o corpo do cadastro → (dados, fornecedores, erro)."""
+    email = str(b.get("email") or "").strip().lower()[:200]
+    if not email or "@" not in email or " " in email or "." not in email.split("@")[-1]:
+        return None, None, "E-mail inválido."
+    cad = ER._cadastro_fornecedores()
+    forns = []
+    for x in b.get("fornecedores") or []:
+        cod = int(core._f(x.get("codfornec") if isinstance(x, dict) else x) or 0)
+        if cod not in cad:
+            return None, None, f"Fornecedor {cod} não encontrado no cadastro."
+        forns.append({"codfornec": cod, "fornecedor": (cad[cod].get("FORNECEDOR") or "").strip()})
+    if not forns:
+        return None, None, "Escolha ao menos um fornecedor que este contato atende."
+    dados = {"email": email, "nome": (str(b.get("nome") or "").strip()[:120] or None),
+             "telefone": (str(b.get("telefone") or "").strip()[:40] or None), "ativo": b.get("ativo", True) is not False}
+    return dados, forns, None
+
+
+@bp.route("/api/portal/contatos", methods=["POST"])
+@bp.route("/api/portal/contatos/<int:ctid>", methods=["PUT"])
+def api_portal_contato_salvar(ctid=None):
+    q = _quem()
+    if q["papel"] == "leitura":
+        return _erro("Seu acesso é de leitura.", 403)
+    PS = _portal_store()
+    if not PS:
+        return _erro("Portal indisponível agora.", 503)
+    dados, forns, erro = _contato_do_corpo(request.get_json(silent=True) or {})
+    if erro:
+        return _erro(erro)
+    try:
+        novo = PS.contato_salvar(dados, forns, q["nome"], ctid)
+    except ValueError as e:
+        return _erro(str(e))
+    if not novo:
+        return _erro("Contato não encontrado.", 404)
+    store.log(q["id"], "negociacao:portal_contato", {"contato": novo, "ativo": dados["ativo"], "fornecedores": len(forns)})
+    return jsonify({"ok": True, "id": novo})
+
+
+@bp.route("/api/cotacoes/<int:cid>/avisar-portal", methods=["POST"])
+def api_cotacao_avisar_portal(cid):
+    """Avisa por e-mail os contatos do portal dos fornecedores convidados (que ainda podem responder).
+    O e-mail NÃO leva acesso: leva o endereço do portal com o e-mail preenchido — entrar continua
+    sendo pelo link de 15 minutos."""
+    q = _quem()
+    cot, erro = _cot_ou_erro(cid, q, mexer=True)
+    if erro:
+        return erro
+    agora = core.agora_brt()
+    if not core.cotacao_aceita_resposta(cot, {"id": 0}, agora):
+        return _erro("A cotação já encerrou.", 409)
+    PS = _portal_store()
+    if not PS:
+        return _erro("Portal indisponível agora.", 503)
+    import envio_email
+    from urllib.parse import quote
+    abertos = {f["codfornec"]: f for f in cot["fornecedores"] if core.cotacao_aceita_resposta(cot, f, agora)}
+    contatos = [ct for ct in PS.contatos_listar(list(abertos)) if ct["ativo"]]
+    proto = (request.headers.get("X-Forwarded-Proto") or request.scheme or "https").split(",")[0].strip()
+    base = f"{proto}://{request.host}/fornecedor/"
+    from html import escape
+    emp = escape(os.getenv("EMPRESA_RAZAO", "").strip() or "Comprador")
+    titulo = escape(cot["titulo"] or "")
+    enc = _encerra_txt(cot)
+    enviados, falhas = 0, []
+    for ct in contatos:
+        url = base + "?email=" + quote(ct["email"])
+        html = (f"<p>Olá{', ' + escape(ct['nome'].split()[0].title()) if ct.get('nome') else ''},</p>"
+                f"<p>A <b>{emp}</b> abriu a cotação <b>{titulo}</b> ({len(cot['itens'])} produtos) e espera a sua proposta "
+                f"até <b>{enc}</b>.</p>"
+                f'<p><a href="{url}" style="display:inline-block;background:#1f6feb;color:#fff;padding:12px 22px;'
+                f'border-radius:8px;text-decoration:none;font-weight:bold">Abrir o portal</a></p>'
+                "<p style=\"color:#666\">Para entrar, o portal manda um link para este e-mail.</p>")
+        ok, info = envio_email.enviar(ct["email"], f"Nova cotação: {cot['titulo']} — {os.getenv('EMPRESA_RAZAO', '').strip() or 'Comprador'}", html)
+        if ok:
+            enviados += 1
+        else:
+            falhas.append(info)
+    com = {f["codfornec"] for ct in contatos for f in ct["fornecedores"]}
+    sem = [abertos[c]["fornecedor"] for c in abertos if c not in com]
+    store.log(q["id"], "negociacao:cotacao_aviso_portal", {"cotacao": cid, "enviados": enviados, "falhas": len(falhas)})
+    return jsonify({"ok": True, "enviados": enviados, "falhas": len(falhas), "motivo": falhas[0] if falhas else None,
+                    "sem_contato": sem})
 
 
 @bp.route("/api/cotacoes/<int:cid>/fornecedores/<int:fid>/precos", methods=["POST"])
@@ -1000,7 +1127,119 @@ def api_cotacao_liberar(cid):
             store.apuracao_status(cid, "aguardando_gestor", motivos, q["id"], q["nome"])
             return jsonify({"ok": True, "status": "aguardando_gestor", "motivos": motivos})
     store.apuracao_status(cid, "liberada", None, q["id"], q["nome"])
-    return jsonify({"ok": True, "status": "liberada"})
+    envio = _gerar_e_enviar(cid, cot, store.apuracao_obter(cid))
+    return jsonify({"ok": True, "status": "liberada", **envio})
+
+
+# ───────────────────────── pedidos da cotação (fase D) ─────────────────────────
+def _entrega(cot):
+    """Filial e endereço de entrega (vão no pedido). Endereço por filial em `neg_config.enderecos`;
+    sem ele, o da empresa (EMPRESA_*)."""
+    emp = ER.MULTPEL_EMPRESA
+    f = cot.get("codfilial")
+    end = (store.config("enderecos") or {}).get(str(f)) if f else None
+    if not end:
+        end = ", ".join(x for x in (emp.get("endereco"), emp.get("bairro"), ("CEP " + emp["cep"]) if emp.get("cep") else None) if x)
+    return {"nome": _nome_filial(f) if f else emp.get("razao"), "endereco": end}
+
+
+def _email_do_fornecedor(cot, codfornec):
+    f = next((x for x in cot["fornecedores"] if x["codfornec"] == codfornec), {})
+    return f.get("email_pedidos")
+
+
+def _enviar_pedido(cot, pe):
+    from . import pedidos as P
+    pdf = P.pdf(pe, pe["itens"], cot, ER.MULTPEL_EMPRESA, _entrega(cot))
+    from html import escape
+    emp = ER.MULTPEL_EMPRESA.get("razao") or "Comprador"
+    html = (f"<p>Olá,</p><p>Segue o <b>pedido de compra nº {escape(pe['n_pedido'])}</b> da {escape(emp)}, resultado da cotação "
+            f"nº {cot['id']} ({escape(cot.get('titulo') or '')}).</p><p>Total: <b>{P._brl(pe['valor_nf'])}</b>"
+            f"{' · entrega em ' + escape(_entrega(cot)['nome']) if cot.get('codfilial') else ''}.</p>"
+            "<p>O PDF está em anexo. Qualquer divergência, fale com o comprador antes de faturar.</p>")
+    ok, info = P.enviar_email(_email_do_fornecedor(cot, pe["codfornec"]), f"Pedido de compra nº {pe['n_pedido']} — {emp}",
+                              html, [(f"pedido_{pe['n_pedido']}.pdf", pdf)])
+    store.pedido_email_registrar(pe["id"], ok, info)
+    return ok, info
+
+
+def _gerar_e_enviar(cid, cot, apu):
+    """Um pedido por fornecedor (uma vez só) e o e-mail de cada um que ainda não saiu."""
+    from . import pedidos as P
+    store.gerar_pedidos(cid, P.montar(cot, _alternativa(apu)))
+    res = []
+    for pe in store.pedidos_da_cotacao(cid):
+        if pe.get("email_status") != "enviado":
+            ok, info = _enviar_pedido(cot, pe)
+            res.append({"pedido": pe["n_pedido"], "enviado": ok, "info": info})
+    return {"emails": res}
+
+
+def _pedidos_para_tela(cid, cot, apu):
+    peds = store.pedidos_da_cotacao(cid)
+    erp = _erp() if any(not pe.get("numped_winthor") for pe in peds) else None
+    out = []
+    for pe in peds:
+        no_erp = None
+        if pe.get("numped_winthor"):
+            no_erp = {"numped": int(core._f(pe["numped_winthor"])), "estado": "confirmado"}
+        elif erp is not None:
+            neg = {"codfornec": pe.get("codfornec"), "fechado_em": apu.get("liberado_em") or apu.get("apurado_em"),
+                   "itens": [{"codprod": int(core._f(i["codprod"]))} for i in pe["itens"]]}
+            casado = core.casar_pedido(neg, erp["cab"], erp["itens"], {"confirmado": None, "recusados": set()})
+            if casado:
+                no_erp = {"numped": casado["numped"], "estado": "provavel"}
+        out.append({k: pe.get(k) for k in ("id", "n_pedido", "fornecedor", "codfornec", "valor", "valor_nf", "forma_pgto",
+                                           "prazo_dias", "email_status", "email_enviado_em", "email_info", "email_tentativas")}
+                   | {"email_para": _email_do_fornecedor(cot, pe["codfornec"]), "n_itens": len(pe["itens"]), "no_erp": no_erp})
+    return out
+
+
+def _pedido_da_cotacao(cid, pid, q, mexer=False):
+    cot, erro = _cot_ou_erro(cid, q, mexer=mexer)
+    if erro:
+        return None, None, erro
+    pe = next((x for x in store.pedidos_da_cotacao(cid) if x["id"] == pid), None)
+    if not pe:
+        return None, None, _erro("Pedido não encontrado.", 404)
+    return cot, pe, None
+
+
+@bp.route("/api/cotacoes/<int:cid>/pedidos/<int:pid>.pdf")
+def api_cotacao_pedido_pdf(cid, pid):
+    from flask import Response
+    from . import pedidos as P
+    cot, pe, erro = _pedido_da_cotacao(cid, pid, _quem())
+    if erro:
+        return erro
+    return Response(P.pdf(pe, pe["itens"], cot, ER.MULTPEL_EMPRESA, _entrega(cot)), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="pedido_{pe["n_pedido"]}.pdf"'})
+
+
+@bp.route("/api/cotacoes/<int:cid>/pedidos/<int:pid>/reenviar", methods=["POST"])
+def api_cotacao_pedido_reenviar(cid, pid):
+    """Reenvia o MESMO pedido (mesmo número) — nunca cria outro."""
+    cot, pe, erro = _pedido_da_cotacao(cid, pid, _quem(), mexer=True)
+    if erro:
+        return erro
+    ok, info = _enviar_pedido(cot, pe)
+    if not ok:
+        return _erro(f"Não foi possível enviar: {info}.", 502)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/cotacoes/<int:cid>/pedidos/<int:pid>/erp", methods=["POST"])
+def api_cotacao_pedido_erp(cid, pid):
+    """"É este": liga o pedido da cotação ao pedido que apareceu no ERP (sai dos pendentes do Orçamento)."""
+    cot, pe, erro = _pedido_da_cotacao(cid, pid, _quem(), mexer=True)
+    if erro:
+        return erro
+    numped = int(core._f((request.get_json(silent=True) or {}).get("numped")))
+    if numped <= 0:
+        return _erro("Número do pedido do ERP inválido.")
+    store.pedido_vincular_erp(pid, numped)
+    store.log(_quem()["id"], "negociacao:cotacao_pedido_erp", {"cotacao": cid, "pedido": pid, "numped": numped})
+    return jsonify({"ok": True})
 
 
 @bp.route("/api/cotacoes/<int:cid>/encerrar", methods=["POST"])

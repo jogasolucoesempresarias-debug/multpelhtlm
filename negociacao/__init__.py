@@ -7,3 +7,4 @@ nenhuma requisição chega aqui. O `server.py` registra o blueprint e anexa a gu
 """
 from .routes import bp, ligado  # noqa: F401
 from .publico import bp_publico  # noqa: F401
+from . import portal_fornecedor  # noqa: F401,E402  (cotações e pedidos no Portal do Fornecedor)
