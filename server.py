@@ -10389,7 +10389,8 @@ def _flags_gestor_ligados():
     """Colunas de "gestor" dos módulos opcionais LIGADOS nesta instância. Desligado, a coluna nem
     é lida nem gravada (numa instância sem o módulo ela pode nem existir). A coluna nasce no DDL
     do próprio módulo (`negociacao/store.py`, `agendamento/store.py`)."""
-    return [col for col, mod in (('gestor_compras', 'negociacao'), ('gestor_recebimento', 'agendamento'))
+    return [col for col, mod in (('gestor_compras', 'negociacao'), ('aprova_ofertas', 'negociacao'),
+                                 ('trade_marketing', 'negociacao'), ('gestor_recebimento', 'agendamento'))
             if mod in MODULOS]
 
 

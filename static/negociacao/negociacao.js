@@ -19,6 +19,7 @@
     ['neg_cotacoes', 'Cotações'],
     ['neg_ofertas', 'Oportunidades'],
     ['neg_conferencia', 'Conferência com o ERP'],
+    ['neg_marketing', 'Marketing'],
   ];
 
   function montarDom() {
@@ -37,7 +38,7 @@
 
   const NEG = window.NEG = { ctx: null, lista: [], filtro: { sit: 'andamento', comp: '', q: '' } };
   const ABERTOS = ['conversa', 'fornecedor', 'gestor', 'liberada'];
-  const PAPEL = { gestor: 'Gestor de compras', comprador: 'Comprador', leitura: 'Somente leitura' };
+  const PAPEL = { gestor: 'Gestor de compras', comprador: 'Comprador', leitura: 'Somente leitura', marketing: 'Trade marketing' };
   const LOADER = '<div class="loader"><div class="spinner"></div></div>';
 
   // ───────────────────────── utilidades ─────────────────────────
@@ -254,13 +255,15 @@
         <div class="d-kpi"><div class="l">Contra a última compra</div><div class="v">${variacaoCusto(n.economia_pct)}</div>${n.economia != null && Math.abs(n.economia) >= 0.5 ? `<div class="muted neg-mini">${n.economia > 0 ? 'economia' : 'a mais'} de ${R0(Math.abs(n.economia))}</div>` : ''}</div>
         <div class="d-kpi"><div class="l">Margem prevista</div><div class="v">${n.margem == null ? '—' : dec(n.margem, 1) + '%'}</div></div>
       </div>
+      ${j.campanha ? `<div class="neg-alerta a-ok">📣 Na campanha <b>${esc(j.campanha.nome)}</b> (oferta de ${dataBR(j.campanha.inicio)} a ${dataBR(j.campanha.fim)}). O preço de oferta de cada produto vai para a aba Marketing e é aprovado pela direção comercial.</div>` : ''}
       <div class="d-sec">Produtos</div>
-      <div class="tbl-wrap neg-itens-det"><table><thead><tr><th>Produto</th><th class="r">Caixas</th><th class="r">Unidades</th><th class="r">Custo un.</th><th class="r">Última</th><th class="r">Venda</th></tr></thead><tbody>
-        ${n.itens.map(it => { const cx = (+it.qtunitcx || 0) > 1 ? it.qt_un / it.qtunitcx : null; return `<tr>
+      <div class="tbl-wrap neg-itens-det"><table><thead><tr><th>Produto</th><th class="r">Caixas</th><th class="r">Unidades</th><th class="r">Custo un.</th><th class="r">Última</th><th class="r">Venda</th>${j.campanha ? '<th class="r">Oferta</th>' : ''}</tr></thead><tbody>
+        ${n.itens.map(it => { const cx = (+it.qtunitcx || 0) > 1 ? it.qt_un / it.qtunitcx : null, of = (j.ofertas || {})[it.codprod]; return `<tr>
           <td><span class="muted">${it.codprod}</span> ${esc(it.descricao || '')}</td>
           <td class="r num">${cx == null ? '—' : dec(cx, 1)}</td><td class="r num">${int(it.qt_un)}</td>
           <td class="r num">${money(it.custo_un)}</td><td class="r num muted">${it.custo_ref ? money(it.custo_ref) : '—'}</td>
-          <td class="r num">${it.preco_venda ? money(it.preco_venda) : '—'}</td></tr>`; }).join('')}
+          <td class="r num">${it.preco_venda ? money(it.preco_venda) : '—'}</td>
+          ${j.campanha ? `<td class="r num">${it.preco_oferta ? `<b>${money(it.preco_oferta)}</b>${of ? `<div><span class="neg-st ${SIT_MK[of.situacao] || ''}" title="${esc(of.motivo || '')}">${esc(of.situacao_rotulo)}</span></div>` : ''}` : '<span class="muted">—</span>'}</td>` : ''}</tr>`; }).join('')}
       </tbody></table></div>
       <div class="neg-det-grid">
         <div><span class="muted">Entrega prevista</span><b>${dataBR(n.entrega_prevista)}${n.filial_entrega && NEG.ctx && NEG.ctx.nomes_filial ? ' · ' + esc(NEG.ctx.nomes_filial[n.filial_entrega] || 'filial ' + n.filial_entrega) : ''}</b></div>
@@ -418,7 +421,8 @@
       entrega: neg ? (neg.entrega_prevista || '').slice(0, 10) : '', filial: neg ? neg.filial_entrega || '' : '', dia: null, prazo: neg && neg.id ? (neg.prazo_resposta || '').slice(0, 10) : maisDias(2),
       verba: neg && neg.verba_valor ? neg.verba_valor : '', verbaMotivo: neg ? neg.verba_motivo || '' : '',
       verbaVenc: neg ? (neg.verba_vencimento || '').slice(0, 10) : '', contra: neg ? neg.contrapartida || '' : '', obs: neg ? neg.obs || '' : '',
-      q: (neg && neg.itens || []).reduce((m, it) => (m[it.codprod] = { qt: +it.qt_un, custo: +it.custo_un }, m), {}),
+      q: (neg && neg.itens || []).reduce((m, it) => (m[it.codprod] = { qt: +it.qt_un, custo: +it.custo_un, oferta: +it.preco_oferta || 0 }, m), {}),
+      campanha: neg && neg.campanha_id ? neg.campanha_id : '',
       filtro: '', soSug: false, sujo: false, dados: null, orc: null, carregando: false,
       editItens: neg ? neg.itens : null,
     };
@@ -497,6 +501,7 @@
       codprod: p.codprod, descricao: p.descricao, qt_un: F.q[p.codprod].qt, custo_un: F.q[p.codprod].custo,
       custo_ref: p.custo_ult_ent || p.custo_unit || null, preco_venda: p.preco_venda || null,
       qtunitcx: fator(p) > 1 ? fator(p) : null, perc_ipi: p.perc_ipi || 0, perc_st: p.perc_st || 0,
+      preco_oferta: F.campanha ? (F.q[p.codprod].oferta || null) : null,
     }));
   }
   const fator = p => +(p.caixa || p.qtunitcx || 0) || 0;
@@ -540,6 +545,7 @@
           <label><span class="neg-lbl">Entrega prevista</span><input type="date" id="nf-entrega" value="${esc(F.entrega)}"></label>
           ${(c.filiais || []).length > 1 ? `<label><span class="neg-lbl">Entregar em</span><select id="nf-filial" class="fb-control">${c.filiais.map(f => `<option value="${esc(f.codfilial)}" ${String(F.filial) === String(f.codfilial) ? 'selected' : ''}>${esc(f.nome)}</option>`).join('')}</select></label>` : ''}
           <label><span class="neg-lbl">Resposta do fornecedor até</span><input type="date" id="nf-prazo" value="${esc(F.prazo)}"></label>
+          ${(c.campanhas || []).length || F.campanha ? `<label title="Encarte, Instagram, e-commerce… O preço de oferta de cada produto vai para a aba Marketing"><span class="neg-lbl">Campanha de marketing</span><select id="nf-camp" class="fb-control"><option value="">Nenhuma</option>${(c.campanhas || []).map(k => `<option value="${k.id}" ${+F.campanha === k.id ? 'selected' : ''}>${esc(k.nome)} · ${dataBR(k.inicio)} a ${dataBR(k.fim)}</option>`).join('')}${F.campanha && !(c.campanhas || []).some(k => k.id === +F.campanha) ? `<option value="${F.campanha}" selected>Campanha nº ${F.campanha} (encerrada)</option>` : ''}</select></label>` : ''}
         </div>
         <div class="neg-itens-barra">
           <input type="text" id="nf-filtro" class="search" placeholder="filtrar produtos do fornecedor…" value="${esc(F.filtro)}">
@@ -550,6 +556,7 @@
           <th>Produto</th><th class="r" title="Disponível hoje">Estoque</th><th class="r" title="Dias de estoque com o disponível + o que já foi pedido">Cobertura</th>
           <th class="r">Já pedido</th><th class="r" title="Sugestão de compra do Compras — clique para usar">Sugestão</th>
           <th class="r">Últ. custo</th><th class="r">Venda</th><th class="r neg-col-in">Caixas</th><th class="r neg-col-in">Custo un.</th>
+          ${F.campanha ? '<th class="r neg-col-in" title="Preço de venda na oferta (de → por). Vai para a aba Marketing">Preço oferta</th>' : ''}
           <th class="r" title="Cobertura depois de chegar esta compra">Fica com</th></tr></thead>
           <tbody id="nf-linhas"></tbody></table></div>
         <div class="neg-campos neg-campos3">
@@ -581,6 +588,7 @@
     const liga = (id, k, cb) => { const el = $('#' + id); el.oninput = () => { F[k] = el.value; F.sujo = true; salvarRascunho(); if (cb) cb(); }; };
     liga('nf-entrega', 'entrega', () => { F.entregaSugerida = false; F.entregaAntes = null; checarDia(c); }); liga('nf-prazo', 'prazo'); liga('nf-verba', 'verba');
     const sf = $('#nf-filial'); if (sf) sf.onchange = () => { F.filial = sf.value; F.sujo = true; salvarRascunho(); checarDia(c); };
+    const sc = $('#nf-camp'); if (sc) sc.onchange = () => { F.campanha = sc.value ? +sc.value : ''; F.sujo = true; salvarRascunho(); pintarCorpo(c); };
     checarDia(c);
     liga('nf-verba-mot', 'verbaMotivo'); liga('nf-verba-venc', 'verbaVenc'); liga('nf-contra', 'contra'); liga('nf-obs', 'obs');
     $('#nf-filtro').oninput = e => { F.filtro = e.target.value; pintarLinhas(c); };
@@ -685,8 +693,9 @@
         <td class="r num">${p.preco_venda ? money(p.preco_venda) : '—'}</td>
         <td class="r neg-col-in"><input type="text" inputmode="decimal" autocomplete="off" class="nf-cx" data-cod="${p.codprod}" value="${cx === '' ? '' : numIn(cx)}" placeholder="${emCx ? 'cx' : 'un'}"></td>
         <td class="r neg-col-in"><input type="text" inputmode="decimal" autocomplete="off" class="nf-custo" data-cod="${p.codprod}" value="${numIn(x.custo)}" placeholder="${p.custo_ult_ent || p.custo_unit ? (+(p.custo_ult_ent || p.custo_unit)).toFixed(2).replace('.', ',') : ''}"></td>
+        ${F.campanha ? `<td class="r neg-col-in"><input type="text" inputmode="decimal" autocomplete="off" class="nf-oferta" data-cod="${p.codprod}" value="${numIn(x.oferta)}" placeholder="${p.preco_venda ? 'de ' + (+p.preco_venda).toFixed(2).replace('.', ',') : 'R$'}"></td>` : ''}
         <td class="r num nf-depois" data-cod="${p.codprod}">${depoisTxt(p, x.qt)}</td></tr>`;
-    }).join('') || '<tr><td colspan="10" class="empty">Nenhum produto com este filtro.</td></tr>';
+    }).join('') || `<tr><td colspan="${F.campanha ? 11 : 10}" class="empty">Nenhum produto com este filtro.</td></tr>`;
     tb.querySelectorAll('.nf-cx').forEach(inp => {
       inp.oninput = () => mudaQt(c, +inp.dataset.cod, inp.value);
       inp.onkeydown = proximaLinha(tb, inp);
@@ -694,6 +703,12 @@
     tb.querySelectorAll('.nf-custo').forEach(inp => {
       inp.oninput = () => {
         const cod = +inp.dataset.cod; F.q[cod] = F.q[cod] || { qt: 0, custo: 0 }; F.q[cod].custo = num(inp.value); F.sujo = true; salvarRascunho(); pintarMuda(c);
+      };
+      inp.onkeydown = proximaLinha(tb, inp);
+    });
+    tb.querySelectorAll('.nf-oferta').forEach(inp => {
+      inp.oninput = () => {
+        const cod = +inp.dataset.cod; F.q[cod] = F.q[cod] || { qt: 0, custo: 0 }; F.q[cod].oferta = num(inp.value); F.sujo = true; salvarRascunho(); pintarMuda(c);
       };
       inp.onkeydown = proximaLinha(tb, inp);
     });
@@ -777,11 +792,37 @@
       ${confl.map(n => `<div class="neg-alerta a-ruim"><b>Produto já em negociação</b> com ${esc(n.fornecedor)} (${esc(n.comprador || '—')}, ${R0(n.valor_nf)}). Fechar as duas pode dobrar a compra.</div>`).join('')}
       ${excesso.length ? `<div class="neg-alerta">${excesso.length === 1 ? '1 produto fica' : excesso.length + ' produtos ficam'} com mais de 4 meses de estoque: ${excesso.slice(0, 3).map(([i]) => esc((i.descricao || '').split(' ').slice(0, 3).join(' '))).join(', ')}${excesso.length > 3 ? '…' : ''}.</div>` : ''}
       ${lead && diasAte != null && diasAte < lead ? `<div class="neg-alerta">A entrega pedida é em ${diasAte} dias, mas este fornecedor costuma levar ${dec(lead, 0)}.</div>` : ''}
-      ${alertaDia(c)}`;
+      ${alertaDia(c)}
+      ${painelOferta(c, itens)}`;
     const ud = $('#nf-usar-dia');
     if (ud) ud.onclick = () => { F.entrega = F.dia.proximo_livre; F.entregaAntes = null; F.sujo = true; $('#nf-entrega').value = F.entrega; salvarRascunho(); checarDia(c); };
     const bs = $('#nf-salvar'); if (bs) bs.textContent = motivos.length && c.papel !== 'gestor' ? 'Salvar e enviar ao gestor' : 'Salvar';
     const ba = $('#nf-salvar-aval'); if (ba) ba.hidden = !!motivos.length;
+  }
+
+  /* A oferta no painel do formulário: margem na oferta (ponderada, como a margem da negociação) contra a
+     margem com o preço de hoje, e o aviso de item vendido abaixo do custo. */
+  function painelOferta(c, itens) {
+    if (!F.campanha) return '';
+    const k = (c.campanhas || []).find(x => x.id === +F.campanha);
+    const com = itens.filter(i => (+i.preco_oferta || 0) > 0);
+    const prazoPassou = k && k.prazo_negociacao && k.prazo_negociacao.slice(0, 10) < hojeISO();
+    if (!com.length) return `<h3 class="neg-h3" style="margin-top:16px">Oferta${k ? ': ' + esc(k.nome) : ''}</h3>
+      ${prazoPassou ? `<div class="neg-alerta a-ruim">O prazo para negociar esta campanha acabou em ${dataBR(k.prazo_negociacao)}.</div>` : ''}
+      <div class="muted neg-mini">Informe o preço de oferta nos produtos que entram na campanha. Os que ficarem em branco não vão para a aba Marketing.</div>`;
+    let rec = 0, cus = 0, recN = 0, cusN = 0;
+    com.forEach(i => { rec += i.qt_un * i.preco_oferta; cus += i.qt_un * i.custo_un; if (i.preco_venda > 0) { recN += i.qt_un * i.preco_venda; cusN += i.qt_un * i.custo_un; } });
+    const mOf = rec > 0 ? 100 * (rec - cus) / rec : null, mNo = recN > 0 ? 100 * (recN - cusN) / recN : null;
+    const abaixo = com.filter(i => i.preco_oferta < i.custo_un);
+    return `<h3 class="neg-h3" style="margin-top:16px">Oferta${k ? ': ' + esc(k.nome) : ''}</h3>
+      ${prazoPassou ? `<div class="neg-alerta a-ruim">O prazo para negociar esta campanha acabou em ${dataBR(k.prazo_negociacao)}.</div>` : ''}
+      <dl class="neg-muda">
+        <dt>Produtos na oferta</dt><dd>${com.length}</dd>
+        <dt>Margem na oferta</dt><dd class="${mOf != null && mOf < 0 ? 'neg-ruim' : ''}">${mOf == null ? '—' : dec(mOf, 1) + '%'}</dd>
+        <dt>Margem com o preço de hoje</dt><dd class="neg-dd-menor">${mNo == null ? '—' : dec(mNo, 1) + '%'}</dd>
+      </dl>
+      ${abaixo.length ? `<div class="neg-alerta a-ruim"><b>Abaixo do custo:</b> ${abaixo.slice(0, 3).map(i => esc((i.descricao || '').split(' ').slice(0, 3).join(' '))).join(', ')}${abaixo.length > 3 ? '…' : ''}.</div>` : ''}
+      <div class="muted neg-mini">Ao salvar, os preços vão para a aba Marketing esperando a aprovação da direção comercial.</div>`;
   }
 
   async function salvar(c, pedirAval) {
@@ -793,7 +834,7 @@
       unidade: unidade(), codfornec: F.codfornec, codcomprador: F.codcomprador, tipo: F.tipo,
       entrega_prevista: F.entrega || null, filial_entrega: F.filial || null, prazo_resposta: F.prazo || null, contrapartida: F.contra, obs: F.obs,
       verba_valor: num(F.verba) || null, verba_motivo: F.verbaMotivo, verba_vencimento: F.verbaVenc || null,
-      itens, pedir_aval: !!pedirAval,
+      campanha_id: F.campanha || null, itens, pedir_aval: !!pedirAval,
     };
     const botoes = document.querySelectorAll('.neg-rodape .btn'); botoes.forEach(b => b.disabled = true);
     try {
@@ -1584,6 +1625,148 @@
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir a conferência (${esc(e.message)}).</div>`; }
   }
 
+  // ═════════════════════════ MARKETING: campanhas e o preço de oferta ═════════════════════════
+  /* O trade (ou o gestor) cria a campanha; o comprador liga a negociação a ela e põe o preço de oferta
+     por produto; quem aprova ofertas (direção comercial) aprova item a item. Aqui: a lista de campanhas
+     (linha que expande) com os itens, a aprovação e a exportação. O trade marketing não recebe custo,
+     margem nem verba — o servidor já tira; a tela só não desenha as colunas. */
+  const SIT_MK = { aguardando: 's-gestor', aprovada: 's-liberada', confirmada: 's-fechada', recusada: 's-perdida', nao_fechou: 's-perdida' };
+  const MK = { filtro: 'andamento', aberta: null, sel: new Set() };
+  const pctBR = v => v == null ? '—' : dec(v, 1) + '%';
+  const descBR = v => v == null ? '—' : v < 0 ? `<span class="neg-ruim" title="O preço de oferta está acima do preço de hoje">${dec(-v, 1)}% acima</span>` : dec(v, 1) + '%';
+
+  async function renderMarketing() {
+    const el = $('#v-neg_marketing');
+    if (!el.dataset.pronto) el.innerHTML = LOADER;
+    try {
+      const j = await getJSON('/negociacao/api/campanhas');
+      el.dataset.pronto = '1';
+      const hoje = hojeISO();
+      const L = (j.campanhas || []).filter(k => MK.filtro === 'todas' || (MK.filtro === 'andamento' ? k.fim.slice(0, 10) >= hoje : k.fim.slice(0, 10) < hoje));
+      const esperando = (j.campanhas || []).reduce((s, k) => s + (+k.n_aguardando || 0), 0);
+      const canais = j.canais || {};
+      el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Marketing</h2>
+          <div class="muted">Encartes, redes sociais, e-commerce e jornal: o preço de oferta que o comprador negociou com o fornecedor, aprovado pela direção comercial.</div></div>
+          ${j.pode_campanha ? '<button class="btn primary" id="mk-nova">＋ Nova campanha</button>' : ''}</div>
+        ${j.aprova_ofertas && esperando ? `<div class="neg-alerta a-gestor"><b>${int(esperando)} ${esperando === 1 ? 'preço espera' : 'preços esperam'} a sua aprovação.</b> Abra a campanha para aprovar ou recusar.</div>` : ''}
+        <div class="chips" style="margin:4px 0 12px;max-width:none">${[['andamento', 'Em andamento'], ['encerradas', 'Encerradas'], ['todas', 'Todas']].map(([k, r]) => `<span class="chip ${MK.filtro === k ? 'on' : ''}" data-mkf="${k}">${r}</span>`).join('')}</div>
+        ${L.length ? `<div class="tbl-wrap"><table class="neg-tabela mk-tab"><thead><tr><th>Campanha</th><th>Oferta</th><th>Negociar até</th>
+          <th class="r">Itens</th><th class="r">Esperando</th><th class="r">Aprovados</th><th></th></tr></thead><tbody>
+          ${L.map(k => `<tr class="neg-linha ${MK.aberta === k.id ? 'mk-on' : ''}" data-mk="${k.id}" tabindex="0">
+              <td><b>${esc(k.nome)}</b><div class="mk-canais">${(k.canais || []).map(c2 => `<span class="neg-tag">${esc(canais[c2] || c2)}</span>`).join(' ')}</div></td>
+              <td>${dataBR(k.inicio)} a ${dataBR(k.fim)}</td>
+              <td class="${k.prazo_negociacao && k.prazo_negociacao.slice(0, 10) < hoje && k.fim.slice(0, 10) >= hoje ? 'neg-ruim' : ''}">${k.prazo_negociacao ? dataBR(k.prazo_negociacao) : '—'}</td>
+              <td class="r num">${int(k.n_itens)}</td>
+              <td class="r num ${+k.n_aguardando ? 'neg-ruim' : ''}">${int(k.n_aguardando)}</td>
+              <td class="r num">${int(k.n_aprovados)}${+k.n_confirmados ? `<div class="neg-sub">${int(k.n_confirmados)} confirmados</div>` : ''}</td>
+              <td class="r">${MK.aberta === k.id ? '▴' : '▾'}</td></tr>
+            ${MK.aberta === k.id ? `<tr class="mk-det"><td colspan="7"><div id="mk-det">${LOADER}</div></td></tr>` : ''}`).join('')}
+          </tbody></table></div>`
+          : `<div class="empty">${MK.filtro === 'andamento' ? 'Nenhuma campanha em andamento.' : 'Nenhuma campanha aqui.'}${j.pode_campanha ? ' Comece por <b>＋ Nova campanha</b>.' : ''}</div>`}`;
+      el.querySelectorAll('[data-mkf]').forEach(x => x.onclick = () => { MK.filtro = x.dataset.mkf; renderMarketing(); });
+      const nv = $('#mk-nova'); if (nv) nv.onclick = () => formCampanha(j, null);
+      el.querySelectorAll('[data-mk]').forEach(tr => {
+        const abre = () => { const id = +tr.dataset.mk; MK.aberta = MK.aberta === id ? null : id; MK.sel.clear(); renderMarketing(); };
+        tr.onclick = abre; tr.onkeydown = e => { if (e.key === 'Enter') abre(); };
+      });
+      if (MK.aberta && L.some(k => k.id === MK.aberta)) pintarCampanha(j, MK.aberta);
+    } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir as campanhas (${esc(e.message)}).</div>`; }
+  }
+
+  async function pintarCampanha(lista, cid) {
+    const box = $('#mk-det'); if (!box) return;
+    let j;
+    try { j = await getJSON('/negociacao/api/campanhas/' + cid); } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    const k = j.campanha, I = j.itens || [], custo = j.ve_custo, aprova = j.aprova_ofertas;
+    const decidivel = x => aprova && x.situacao !== 'nao_fechou';
+    box.innerHTML = `<div class="mk-det-topo">
+        <div class="muted">${(k.canais || []).map(c2 => esc((lista.canais || {})[c2] || c2)).join(' · ')} · oferta de ${dataBR(k.inicio)} a ${dataBR(k.fim)}${k.prazo_negociacao ? ' · negociar até ' + dataBR(k.prazo_negociacao) : ''}${k.obs ? ' · ' + esc(k.obs) : ''}</div>
+        <div class="neg-acoes" style="margin:0">
+          <a class="btn sm" href="/negociacao/api/campanhas/${cid}.xlsx">Excel</a>
+          <a class="btn sm" href="/negociacao/api/campanhas/${cid}.pdf" target="_blank" rel="noopener" title="A lista do encarte: só os preços aprovados">PDF do encarte</a>
+          ${lista.pode_campanha ? '<button class="btn sm" id="mk-editar">Editar campanha</button>' : ''}
+        </div></div>
+      ${I.length ? `${aprova ? `<div class="mk-lote" id="mk-lote" hidden><span id="mk-nsel"></span> <button class="btn sm primary" id="mk-aprova-sel">Aprovar selecionados</button> <button class="btn sm" id="mk-recusa-sel">Recusar selecionados</button></div>` : ''}
+        <div class="tbl-wrap"><table class="neg-tab-res mk-itens"><thead><tr>${aprova ? '<th class="mk-ck"><input type="checkbox" id="mk-todos" title="Selecionar os que esperam aprovação"></th>' : ''}
+          <th class="mk-prod">Produto</th><th class="r">De</th><th class="r">Por</th><th class="r">Desconto</th>
+          ${custo ? '<th class="r" title="Margem na oferta: (preço de oferta − custo negociado) ÷ preço de oferta">Margem oferta</th><th class="r" title="Margem com o preço de venda de hoje">Margem hoje</th><th class="r" title="Custo negociado contra o da última compra, por unidade">Economia un.</th>' : ''}
+          <th class="mk-sit">Situação</th>${aprova ? '<th class="mk-dec"></th>' : ''}</tr></thead><tbody>
+          ${I.map((x, i) => `<tr data-i="${i}">
+            ${aprova ? `<td class="mk-ck">${decidivel(x) ? `<input type="checkbox" class="mk-sel" data-i="${i}" ${MK.sel.has(x.negociacao_id + ':' + x.codprod) ? 'checked' : ''}>` : ''}</td>` : ''}
+            <td>${custo ? `<a href="#" class="mk-neg" data-neg="${x.negociacao_id}">${esc(x.descricao || '')}</a>` : `<b>${esc(x.descricao || '')}</b>`}<div class="neg-sub">${x.codprod} · ${esc(x.fornecedor || '')}${custo ? ' · ' + esc(x.comprador || '—') + ' · negociação nº ' + x.negociacao_id : ''}</div></td>
+            <td class="r num">${x.preco_de ? money(x.preco_de) : '—'}</td>
+            <td class="r num"><b>${money(x.preco_por)}</b></td>
+            <td class="r num">${descBR(x.desconto_pct)}</td>
+            ${custo ? `<td class="r num ${x.margem_oferta != null && x.margem_oferta < 0 ? 'neg-ruim' : ''}">${pctBR(x.margem_oferta)}</td><td class="r num muted">${pctBR(x.margem_normal)}</td>
+              <td class="r num ${x.economia_un > 0 ? 'neg-bom' : x.economia_un < 0 ? 'neg-ruim' : ''}">${x.economia_un == null ? '—' : money(x.economia_un)}</td>` : ''}
+            <td><span class="neg-st ${SIT_MK[x.situacao] || ''}">${esc(x.situacao_rotulo)}</span>${x.motivo ? `<div class="neg-sub">${esc(x.motivo)}</div>` : ''}${x.decidido_nome && x.situacao !== 'aguardando' ? `<div class="neg-sub">${esc(x.decidido_nome)}</div>` : ''}</td>
+            ${aprova ? `<td class="r mk-dec">${decidivel(x) ? `${x.status !== 'aprovada' ? `<button class="btn sm" data-dec="1" data-i="${i}" title="Aprovar o preço">✓</button>` : ''}${x.status !== 'recusada' ? ` <button class="btn sm" data-dec="0" data-i="${i}" title="Recusar o preço">✕</button>` : ''}` : ''}</td>` : ''}
+          </tr>`).join('')}</tbody></table></div>`
+        : `<div class="empty">Nenhum produto nesta campanha ainda. O comprador liga a negociação à campanha e informa o preço de oferta de cada produto.</div>`}`;
+    const ed = $('#mk-editar'); if (ed) ed.onclick = () => formCampanha(lista, k);
+    box.querySelectorAll('.mk-neg').forEach(a => a.onclick = e => { e.preventDefault(); abrirDetalhe(+a.dataset.neg); });
+    const decidir = async (itens, aprovar) => {
+      let motivo = '';
+      if (!aprovar) { motivo = (prompt('Por que o preço foi recusado? (o comprador vê no histórico da negociação)') || '').trim(); if (!motivo) return; }
+      try {
+        const r = await enviar(`/negociacao/api/campanhas/${cid}/decidir`, { aprovar, motivo, itens: itens.map(x => ({ negociacao_id: x.negociacao_id, codprod: x.codprod })) });
+        toast(`${r.decididos} ${r.decididos === 1 ? 'preço' : 'preços'} ${aprovar ? 'aprovado' : 'recusado'}${r.decididos === 1 ? '' : 's'} ✓`);
+        MK.sel.clear(); NEG.ctx = null; renderMarketing();
+      } catch (e) { toast(e.message, true); }
+    };
+    box.querySelectorAll('[data-dec]').forEach(b => b.onclick = e => { e.stopPropagation(); decidir([I[+b.dataset.i]], b.dataset.dec === '1'); });
+    const lote = () => {
+      const l = $('#mk-lote'); if (!l) return;
+      l.hidden = !MK.sel.size; $('#mk-nsel').textContent = `${MK.sel.size} ${MK.sel.size === 1 ? 'selecionado' : 'selecionados'}`;
+    };
+    const sels = () => I.filter(x => MK.sel.has(x.negociacao_id + ':' + x.codprod));
+    box.querySelectorAll('.mk-sel').forEach(cb => cb.onchange = () => { const x = I[+cb.dataset.i], ch = x.negociacao_id + ':' + x.codprod; if (cb.checked) MK.sel.add(ch); else MK.sel.delete(ch); lote(); });
+    const td = $('#mk-todos'); if (td) td.onchange = () => {
+      I.forEach(x => { if (decidivel(x) && x.status === 'aguardando') { const ch = x.negociacao_id + ':' + x.codprod; if (td.checked) MK.sel.add(ch); else MK.sel.delete(ch); } });
+      box.querySelectorAll('.mk-sel').forEach(cb => { const x = I[+cb.dataset.i]; cb.checked = MK.sel.has(x.negociacao_id + ':' + x.codprod); }); lote();
+    };
+    const as = $('#mk-aprova-sel'); if (as) as.onclick = () => decidir(sels(), true);
+    const rs = $('#mk-recusa-sel'); if (rs) rs.onclick = () => decidir(sels(), false);
+    lote();
+  }
+
+  function formCampanha(lista, k) {
+    const dr = $('#drawer'), canais = lista.canais || {};
+    const sel = new Set(k ? k.canais || [] : ['encarte']);
+    $('#overlay').classList.add('on'); dr.classList.add('on');
+    dr.innerHTML = `<span class="d-close">×</span>
+      <h2>${k ? 'Editar campanha' : 'Nova campanha'}</h2>
+      <div class="d-cod">O comprador liga a negociação a ela e informa o preço de oferta de cada produto.</div>
+      <div class="mk-form">
+        <label><span class="neg-lbl">Nome</span><input type="text" id="mk-nome" maxlength="120" placeholder="Encarte de janeiro, Semana do churrasco…" value="${esc(k ? k.nome : '')}"></label>
+        <div><span class="neg-lbl">Onde a oferta aparece</span><div class="chips" style="max-width:none">${Object.entries(canais).map(([c2, r]) => `<span class="chip ${sel.has(c2) ? 'on' : ''}" data-canal="${c2}">${esc(r)}</span>`).join('')}</div></div>
+        <div class="mk-datas">
+          <label><span class="neg-lbl">Oferta de</span><input type="date" id="mk-ini" value="${k ? k.inicio.slice(0, 10) : ''}"></label>
+          <label><span class="neg-lbl">até</span><input type="date" id="mk-fim" value="${k ? k.fim.slice(0, 10) : ''}"></label>
+          <label><span class="neg-lbl">Negociar até</span><input type="date" id="mk-prazo" value="${k && k.prazo_negociacao ? k.prazo_negociacao.slice(0, 10) : ''}"></label>
+        </div>
+        <label><span class="neg-lbl">Observação</span><input type="text" id="mk-obs" maxlength="500" placeholder="lojas, tema, mecânica…" value="${esc(k && k.obs ? k.obs : '')}"></label>
+      </div>
+      <div class="neg-acoes"><button class="btn primary" id="mk-salvar">Salvar</button><button class="btn" id="mk-voltar">Cancelar</button>
+        ${k ? '<button class="btn" id="mk-excluir" style="margin-left:auto">Excluir campanha</button>' : ''}</div>`;
+    dr.querySelector('.d-close').onclick = closeDrawer; $('#mk-voltar').onclick = closeDrawer;
+    dr.querySelectorAll('[data-canal]').forEach(x => x.onclick = () => { const c2 = x.dataset.canal; if (sel.has(c2)) sel.delete(c2); else sel.add(c2); x.classList.toggle('on', sel.has(c2)); });
+    $('#mk-salvar').onclick = async () => {
+      const body = { nome: $('#mk-nome').value.trim(), canais: [...sel], inicio: $('#mk-ini').value, fim: $('#mk-fim').value,
+        prazo_negociacao: $('#mk-prazo').value || null, obs: $('#mk-obs').value.trim() };
+      try {
+        const r = await enviar('/negociacao/api/campanhas' + (k ? '/' + k.id : ''), body, k ? 'PUT' : 'POST');
+        toast(k ? 'Campanha alterada ✓' : 'Campanha criada ✓'); closeDrawer(); NEG.ctx = null; MK.aberta = r.id; renderMarketing();
+      } catch (e) { toast(e.message, true); }
+    };
+    const ex = $('#mk-excluir'); if (ex) ex.onclick = async () => {
+      if (!confirm('Excluir a campanha? Os preços de oferta dela saem da aba Marketing (o histórico das negociações fica).')) return;
+      try { await enviar('/negociacao/api/campanhas/' + k.id, {}, 'DELETE'); toast('Campanha excluída ✓'); closeDrawer(); NEG.ctx = null; MK.aberta = null; renderMarketing(); }
+      catch (e) { toast(e.message, true); }
+    };
+    setTimeout(() => $('#mk-nome').focus(), 30);
+  }
+
   /* "Cotar" no Abastecimento da Gestão de Estoque: o `ponte-compras.js` guarda os itens da sugestão
      (em unidades, a mesma sugestão CEILADA do "Gerar pedido") e abre esta página; aqui a cotação
      nova já nasce com eles. Vale só por alguns minutos (um F5 depois não reabre). */
@@ -1596,6 +1779,6 @@
     novaCotacao(c, { itens: p.itens });
   });
 
-  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_ofertas: renderOfertas, neg_conferencia: renderConferencia };
+  window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_ofertas: renderOfertas, neg_conferencia: renderConferencia, neg_marketing: renderMarketing };
   negBoot();
 })();

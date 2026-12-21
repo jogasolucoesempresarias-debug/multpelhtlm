@@ -22,7 +22,7 @@ from estoque import core as EC
 from estoque import routes as ER
 from estoque import store as ES
 
-from . import core, oportunidade, store
+from . import core, marketing, oportunidade, store
 
 bp = Blueprint("negociacao", __name__, url_prefix="/negociacao")
 
@@ -55,9 +55,25 @@ def _quem():
     return {
         "id": session.get("user_id"),
         "nome": u.get("nome") or session.get("nome"),
-        "papel": core.papel(session.get("role"), u.get("gestor_compras"), cod),
+        "papel": core.papel(session.get("role"), u.get("gestor_compras"), cod, u.get("trade_marketing")),
         "codcomprador": int(cod) if cod else None,
+        # quem aprova o preço de oferta (diretor comercial): marca própria; admin sempre
+        "aprova_ofertas": bool(u.get("aprova_ofertas")) or session.get("role") == "admin",
     }
+
+
+# O trade marketing entra SÓ na aba Marketing: produto, preço e período — nunca custo, margem, orçamento ou
+# negociação. A régua é por caminho, para nenhuma rota nova do módulo abrir dado de compra por descuido.
+@bp.before_request
+def _so_marketing():
+    if not session.get("user_id") or not ligado():
+        return None
+    p = request.path
+    if p == "/negociacao/" or p == "/negociacao/api/contexto" or p.startswith("/negociacao/api/campanhas"):
+        return None
+    if _quem()["papel"] == "marketing":
+        return _erro("Seu acesso é só à aba Marketing.", 403)
+    return None
 
 
 def _eh_dono(quem, neg):
@@ -166,6 +182,12 @@ def api_contexto():
         "unidades": [{"id": k, "nome": u.get("nome") or k} for k, u in ER.UNIDADES.items()], "unidade_padrao": ER.UNIDADE_PADRAO,
         "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
         "motivos_perda": core.MOTIVOS_PERDA,
+        # aba Marketing: campanhas em que ainda dá para pôr oferta, e o que espera quem aprova
+        "canais": marketing.CANAIS, "campanhas": [{"id": k["id"], "nome": k["nome"], "inicio": k["inicio"], "fim": k["fim"],
+                                                   "prazo_negociacao": k.get("prazo_negociacao")}
+                                                  for k in marketing.campanhas(incluir_encerradas=False)],
+        "pode_campanha": q["papel"] in ("gestor", "marketing"),
+        "ofertas_aguardando": marketing.aguardando() if q["aprova_ofertas"] else 0,
     })
 
 
@@ -302,7 +324,10 @@ def api_obter(neg_id):
         except ValueError:
             pass
     of = store.oferta_da_negociacao(neg_id) if neg.get("tipo") == "oportunidade" else None
+    camp = marketing.campanha(neg["campanha_id"]) if neg.get("campanha_id") else None
     return jsonify({"ok": True, "negociacao": _resumo_lista(neg), "motivos": motivos, "orcamento": orc,
+                    "campanha": {"id": camp["id"], "nome": camp["nome"], "inicio": camp["inicio"], "fim": camp["fim"]} if camp else None,
+                    "ofertas": {str(k): v for k, v in marketing.ofertas_da_negociacao(neg_id).items()} if camp else {},
                     "oferta": {"id": of["id"], "validade": of["validade"],
                                "vencida": oportunidade.vencida(of, core.agora_brt().date())} if of else None,
                     "alcada": alc, "conflitos": confl, "acoes": acoes,
@@ -331,7 +356,13 @@ def _dados(body, quem, forn_cad, codfornec):
         "verba_motivo": (body.get("verba_motivo") or "").strip()[:200] or None,
         "verba_vencimento": body.get("verba_vencimento") or None,
         "filial_entrega": _filial_valida(body.get("filial_entrega")),
+        "campanha_id": _campanha_valida(body.get("campanha_id")),
     }
+
+
+def _campanha_valida(cid):
+    cid = int(core._f(cid))
+    return cid if cid and marketing.campanha(cid) else None
 
 
 def _todas_filiais():
@@ -476,6 +507,99 @@ def api_acao(neg_id):
     frase = " ".join(t for t in (base, texto) if t)
     store.acao(neg_id, q, acao, neg["status"], novo, frase, extra)
     return jsonify({"ok": True, "status": novo})
+
+
+# ───────────────────────── aba Marketing: campanhas e preço de oferta ─────────────────────────
+@bp.route("/api/campanhas")
+def api_campanhas():
+    q = _quem()
+    return jsonify({"ok": True, "papel": q["papel"], "canais": marketing.CANAIS,
+                    "pode_campanha": q["papel"] in ("gestor", "marketing"), "aprova_ofertas": q["aprova_ofertas"],
+                    "campanhas": marketing.campanhas()})
+
+
+@bp.route("/api/campanhas", methods=["POST"])
+@bp.route("/api/campanhas/<int:cid>", methods=["PUT"])
+def api_campanha_salvar(cid=None):
+    q = _quem()
+    if q["papel"] not in ("gestor", "marketing"):
+        return _erro("Quem cria campanhas é o trade marketing ou o gestor.", 403)
+    dados, erro = marketing.limpar_campanha(request.get_json(silent=True) or {})
+    if erro:
+        return _erro(erro)
+    cid = marketing.campanha_salvar(dados, q, cid)
+    if not cid:
+        return _erro("Campanha não encontrada.", 404)
+    return jsonify({"ok": True, "id": cid})
+
+
+@bp.route("/api/campanhas/<int:cid>", methods=["DELETE"])
+def api_campanha_excluir(cid):
+    q = _quem()
+    if q["papel"] not in ("gestor", "marketing"):
+        return _erro("Quem exclui campanhas é o trade marketing ou o gestor.", 403)
+    if not marketing.campanha_excluir(cid):
+        return _erro("Campanha não encontrada.", 404)
+    return jsonify({"ok": True})
+
+
+def _itens_para(q, cid):
+    lista = marketing.itens(cid)
+    return [marketing.para_marketing(x) for x in lista] if q["papel"] == "marketing" else lista
+
+
+@bp.route("/api/campanhas/<int:cid>")
+def api_campanha(cid):
+    q = _quem()
+    k = marketing.campanha(cid)
+    if not k:
+        return _erro("Campanha não encontrada.", 404)
+    return jsonify({"ok": True, "campanha": k, "itens": _itens_para(q, cid), "aprova_ofertas": q["aprova_ofertas"],
+                    "ve_custo": q["papel"] != "marketing"})
+
+
+@bp.route("/api/campanhas/<int:cid>/decidir", methods=["POST"])
+def api_campanha_decidir(cid):
+    """Aprova ou recusa preços de oferta, item a item ou vários de uma vez. Só quem aprova ofertas."""
+    q = _quem()
+    if not q["aprova_ofertas"]:
+        return _erro("Quem aprova o preço de oferta é a direção comercial.", 403)
+    if not marketing.campanha(cid):
+        return _erro("Campanha não encontrada.", 404)
+    body = request.get_json(silent=True) or {}
+    aprovar = body.get("aprovar") is True
+    motivo = str(body.get("motivo") or "").strip()[:300]
+    if not aprovar and not motivo:
+        return _erro("Diga o motivo da recusa: o comprador vê no histórico da negociação.")
+    chaves = [(int(core._f(x.get("negociacao_id"))), int(core._f(x.get("codprod")))) for x in (body.get("itens") or [])]
+    chaves = [c for c in chaves if c[0] and c[1]]
+    if not chaves:
+        return _erro("Escolha ao menos um item.")
+    n = marketing.decidir(cid, chaves, aprovar, motivo, q)
+    return jsonify({"ok": True, "decididos": n})
+
+
+@bp.route("/api/campanhas/<int:cid>.xlsx")
+def api_campanha_xlsx(cid):
+    q = _quem()
+    k = marketing.campanha(cid)
+    if not k:
+        return _erro("Campanha não encontrada.", 404)
+    import re as _re
+    nome = _re.sub(r"[^A-Za-z0-9 ._-]", "", k["nome"]).strip() or f"campanha_{cid}"
+    return Response(marketing.xlsx(k, _itens_para(q, cid), q["papel"] != "marketing"),
+                    mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{nome}.xlsx"'})
+
+
+@bp.route("/api/campanhas/<int:cid>.pdf")
+def api_campanha_pdf(cid):
+    q = _quem()
+    k = marketing.campanha(cid)
+    if not k:
+        return _erro("Campanha não encontrada.", 404)
+    return Response(marketing.pdf(k, _itens_para(q, cid), ER.MULTPEL_EMPRESA), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="campanha_{cid}.pdf"'})
 
 
 # ───────────────────────── fechar = pedido de compra, gerado aqui mesmo ─────────────────────────

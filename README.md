@@ -799,6 +799,21 @@ pedidos) pelas funções do `estoque/` — não muda nenhuma conta dele.
   grava o pedido da plataforma (`origem='NEGOCIACAO'`, nº `N<id>`) uma vez só (trava por
   negociação), com PDF (`/negociacao/api/pedidos/<id>.pdf`), planilha do ERP (`.xlsx`, a mesma do
   Compras, chamada por dentro) e envio por e-mail (o endereço fica na ficha do fornecedor).
+- **Aba Marketing (21/12/2026)** — `negociacao/marketing.py`, tabelas `neg_campanha` e `neg_oferta_preco`
+  (a decisão fica FORA de `neg_item`, que é reescrito a cada edição), colunas `neg_negociacao.campanha_id`,
+  `neg_item.preco_oferta` e as marcas `multpel_users.aprova_ofertas` / `trade_marketing`.
+  - O trade marketing (ou o gestor) cria a **campanha** (canais, período da oferta, prazo para negociar).
+  - O comprador liga a negociação à campanha e põe o **preço de oferta** por produto; o formulário mostra a
+    margem na oferta × a de hoje e avisa item abaixo do custo. Ao salvar, o preço vai sozinho para a aba,
+    **esperando aprovação** (`store._sincronizar_ofertas`): mesmo preço mantém a decisão; preço ou campanha
+    diferente volta a esperar; produto que sai, sai da aba. Tudo vai ao histórico da negociação.
+  - Quem aprova é a **direção comercial** (marca `aprova_ofertas`; admin sempre) — aprovação À PARTE do
+    aval de compra. Recusar exige motivo. Contador no menu para quem aprova.
+  - Papel **marketing** (`core.papel`): só a aba Marketing (`routes._so_marketing` recusa o resto por
+    caminho), e os itens chegam sem custo, margem, economia, verba nem quantidade (`marketing.para_marketing`).
+  - Exporta **Excel** (com custo e margem só para quem compra) e **PDF do encarte** (só preços aprovados).
+  - ⚠️ Não muda preço no PDV/ERP: a aprovação é a decisão registrada.
+  - Gate: `tests/test_negociacao_marketing.py`.
 - **Pacote** `negociacao/` (blueprint): `core.py` puro, `store.py` (DDL das tabelas `neg_*` + a
   coluna `multpel_users.gestor_compras`), `routes.py`. Import tolerante a falha no `server.py`
   (como o Agente de IA). As tabelas só nascem onde o módulo está ligado (`init_db.py`).

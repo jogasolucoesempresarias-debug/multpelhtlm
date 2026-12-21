@@ -262,6 +262,41 @@ CREATE TABLE IF NOT EXISTS neg_oportunidade (
     decidido_nome  TEXT
 );
 CREATE INDEX IF NOT EXISTS neg_oportunidade_forn ON neg_oportunidade (codfornec, status);
+
+-- aba Marketing (21/12/2026): campanhas e o preço de oferta negociado item a item (ver marketing.py)
+ALTER TABLE multpel_users ADD COLUMN IF NOT EXISTS aprova_ofertas BOOLEAN DEFAULT false;
+ALTER TABLE multpel_users ADD COLUMN IF NOT EXISTS trade_marketing BOOLEAN DEFAULT false;
+CREATE TABLE IF NOT EXISTS neg_campanha (
+    id                SERIAL PRIMARY KEY,
+    nome              TEXT NOT NULL,
+    canais            JSONB NOT NULL DEFAULT '[]',
+    inicio            DATE NOT NULL,
+    fim               DATE NOT NULL,
+    prazo_negociacao  DATE,
+    obs               TEXT,
+    criado_por        INTEGER,
+    criado_nome       TEXT,
+    criado_em         TIMESTAMPTZ DEFAULT now(),
+    atualizado_em     TIMESTAMPTZ DEFAULT now(),
+    excluido_em       TIMESTAMPTZ
+);
+ALTER TABLE neg_negociacao ADD COLUMN IF NOT EXISTS campanha_id INTEGER;
+ALTER TABLE neg_item ADD COLUMN IF NOT EXISTS preco_oferta NUMERIC;
+-- a decisão sobre o preço fica FORA de neg_item (que é reescrito a cada edição): por negociação × produto
+CREATE TABLE IF NOT EXISTS neg_oferta_preco (
+    negociacao_id  INTEGER NOT NULL REFERENCES neg_negociacao(id),
+    codprod        INTEGER NOT NULL,
+    campanha_id    INTEGER NOT NULL,
+    preco_por      NUMERIC NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'aguardando',
+    motivo         TEXT,
+    decidido_por   INTEGER,
+    decidido_nome  TEXT,
+    decidido_em    TIMESTAMPTZ,
+    atualizado_em  TIMESTAMPTZ DEFAULT now(),
+    PRIMARY KEY (negociacao_id, codprod)
+);
+CREATE INDEX IF NOT EXISTS ix_neg_oferta_preco_camp ON neg_oferta_preco (campanha_id, status);
 """
 
 
@@ -310,9 +345,9 @@ from psycopg2.extras import Json, RealDictCursor  # noqa: E402
 
 _CAMPOS_NEG = ("unidade", "codfornec", "fornecedor", "codcomprador", "comprador", "tipo",
                "entrega_prevista", "prazo_resposta", "contrapartida", "obs", "verba_valor",
-               "verba_motivo", "verba_vencimento", "filial_entrega")
+               "verba_motivo", "verba_vencimento", "filial_entrega", "campanha_id")
 _CAMPOS_ITEM = ("codprod", "descricao", "qt_un", "custo_un", "custo_ref", "preco_venda",
-                "qtunitcx", "perc_ipi", "perc_st")
+                "qtunitcx", "perc_ipi", "perc_st", "preco_oferta")
 
 
 def _iso(row):
@@ -352,6 +387,7 @@ def criar(dados, itens, val, status, quem, texto_evento):
         neg_id = cur.fetchone()[0]
         _inserir_itens(cur, neg_id, itens)
         _evento(cur, neg_id, quem, "registro", texto_evento, None, status)
+        _sincronizar_ofertas(cur, neg_id, dados.get("campanha_id"), itens, quem)
     return neg_id
 
 
@@ -366,6 +402,41 @@ def atualizar(neg_id, dados, itens, val, status_antes, status, quem, texto_event
         cur.execute("DELETE FROM neg_item WHERE negociacao_id = %s", (neg_id,))
         _inserir_itens(cur, neg_id, itens)
         _evento(cur, neg_id, quem, "edicao", texto_evento, status_antes, status)
+        _sincronizar_ofertas(cur, neg_id, dados.get("campanha_id"), itens, quem)
+
+
+def _sincronizar_ofertas(cur, neg_id, campanha_id, itens, quem):
+    """Os preços de oferta da negociação vão para a aba Marketing (ver marketing.py). Preço ou campanha
+    diferente do que estava → volta a "esperando aprovação"; o mesmo preço mantém a decisão; produto que
+    saiu (ou negociação que saiu da campanha) sai da aba. O que mudou vai ao histórico."""
+    cur.execute("SELECT codprod, campanha_id, preco_por FROM neg_oferta_preco WHERE negociacao_id = %s", (neg_id,))
+    antes = {r[0]: r for r in cur.fetchall()}
+    novos = {it["codprod"]: it for it in itens if campanha_id and it.get("preco_oferta")}
+    sairam = [c for c in antes if c not in novos]
+    if sairam:
+        cur.execute("DELETE FROM neg_oferta_preco WHERE negociacao_id = %s AND codprod = ANY(%s)", (neg_id, sairam))
+    mandados = []
+    for cod, it in novos.items():
+        a = antes.get(cod)
+        if a and a[1] == campanha_id and abs(float(a[2]) - float(it["preco_oferta"])) < 0.005:
+            continue
+        cur.execute("""INSERT INTO neg_oferta_preco (negociacao_id, codprod, campanha_id, preco_por, status)
+                       VALUES (%s,%s,%s,%s,'aguardando')
+                       ON CONFLICT (negociacao_id, codprod) DO UPDATE SET campanha_id = EXCLUDED.campanha_id,
+                         preco_por = EXCLUDED.preco_por, status = 'aguardando', motivo = NULL, decidido_por = NULL,
+                         decidido_nome = NULL, decidido_em = NULL, atualizado_em = now()""",
+                    (neg_id, cod, campanha_id, it["preco_oferta"]))
+        mandados.append(it)
+    if mandados:
+        cur.execute("SELECT nome FROM neg_campanha WHERE id = %s", (campanha_id,))
+        r = cur.fetchone()
+        n = len(mandados)
+        _evento(cur, neg_id, quem, "oferta", f"{n} {'preço' if n == 1 else 'preços'} de oferta para aprovação"
+                f"{' (' + r[0] + ')' if r else ''}: " + "; ".join(
+                    f"{(i.get('descricao') or i['codprod'])} por R$ {float(i['preco_oferta']):.2f}".replace(".", ",") for i in mandados[:5])
+                + ("…" if n > 5 else "."))
+    if sairam and not novos:
+        _evento(cur, neg_id, quem, "oferta", "Saiu da campanha: os preços de oferta foram retirados da aba Marketing.")
 
 
 def acao(neg_id, quem, tipo, de, para, texto=None, extra=None):
@@ -1034,11 +1105,13 @@ def config_set(chave, valor, uid):
 
 
 def usuario(uid):
-    """{gestor_compras, codcomprador, nome} do usuário logado, lido na hora (sem mexer no login)."""
+    """{gestor_compras, codcomprador, nome, aprova_ofertas, trade_marketing} do usuário logado, lido na hora
+    (sem mexer no login)."""
     if not uid:
         return {}
     with _conn() as c, c.cursor() as cur:
-        cur.execute("SELECT COALESCE(gestor_compras, false), codcomprador, nome "
-                    "FROM multpel_users WHERE id = %s", (uid,))
+        cur.execute("SELECT COALESCE(gestor_compras, false), codcomprador, nome, COALESCE(aprova_ofertas, false), "
+                    "COALESCE(trade_marketing, false) FROM multpel_users WHERE id = %s", (uid,))
         r = cur.fetchone()
-    return {"gestor_compras": bool(r[0]), "codcomprador": r[1], "nome": r[2]} if r else {}
+    return {"gestor_compras": bool(r[0]), "codcomprador": r[1], "nome": r[2], "aprova_ofertas": bool(r[3]),
+            "trade_marketing": bool(r[4])} if r else {}

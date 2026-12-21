@@ -21,7 +21,8 @@ async function getJSON(u) {
 }
 function closeDrawer() { $('#overlay').classList.remove('on'); $('#drawer').classList.remove('on'); }
 
-const NEG_VIEWS = ['neg_painel', 'neg_lista', 'neg_cotacoes', 'neg_ofertas', 'neg_conferencia'];
+const NEG_VIEWS = ['neg_painel', 'neg_lista', 'neg_cotacoes', 'neg_ofertas', 'neg_conferencia', 'neg_marketing'];
+let NEG_SO_MARKETING = false;   // trade marketing: só a aba Marketing (o servidor recusa o resto)
 const S = { view: 'neg_lista', unidade: '' };
 try { S.unidade = localStorage.getItem('joga:neg:unidade') || ''; } catch (e) { /* navegador sem armazenamento */ }
 
@@ -29,6 +30,7 @@ try { S.unidade = localStorage.getItem('joga:neg:unidade') || ''; } catch (e) { 
    mudando `S.view` e chamando render(), como fazia na tela do Compras. */
 let _pintando = false;
 function render() {
+  if (NEG_SO_MARKETING) S.view = 'neg_marketing';
   if (!NEG_VIEWS.includes(S.view) || !document.getElementById('v-' + S.view)) S.view = 'neg_lista';
   if (('#' + S.view) !== location.hash) { _pintando = true; history.replaceState(null, '', '#' + S.view); _pintando = false; }
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'v-' + S.view));
@@ -66,8 +68,24 @@ async function negBoot() {
     }
     // o Painel é do gestor: o item do menu só aparece para ele
     if (ctx.papel === 'gestor') {
-      const mostrar = () => document.querySelectorAll('.side-nav a.item[data-view="neg_painel"]').forEach(a => { a.hidden = false; a.style.display = ''; });
-      mostrar(); setTimeout(mostrar, 300);
+      document.querySelectorAll('.side-nav a.item[data-view="neg_painel"]').forEach(a => { a.hidden = false; a.style.display = ''; });
+    }
+    // trade marketing: o menu é só a aba Marketing
+    if (ctx.papel === 'marketing') {
+      NEG_SO_MARKETING = true;
+      document.querySelectorAll('.side-nav a.item[data-view]').forEach(a => { if (a.dataset.view !== 'neg_marketing') a.hidden = true; });
+      // título de grupo sem nenhum item visível não fica órfão no menu
+      document.querySelectorAll('.side-nav .grupo').forEach(t => {
+        let vis = false;
+        for (let el = t.nextElementSibling; el && !el.classList.contains('grupo'); el = el.nextElementSibling) if (el.matches('a.item') && !el.hidden) vis = true;
+        t.style.display = vis ? '' : 'none';
+      });
+      $('#neg-unidade').hidden = true;
+    }
+    // quem aprova ofertas vê quantos preços esperam por ele, no próprio item do menu
+    if (ctx.ofertas_aguardando) {
+      const a = document.querySelector('.side-nav a.item[data-view="neg_marketing"]');
+      if (a && !a.querySelector('.neg-badge')) a.insertAdjacentHTML('beforeend', ` <span class="neg-badge" title="Preços esperando a sua aprovação">${ctx.ofertas_aguardando}</span>`);
     }
   }
   const pedida = (location.hash || '').slice(1);

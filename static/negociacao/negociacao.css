@@ -55,6 +55,36 @@ body[data-page="negociacao"] .top-bar .meta { font-size: .74rem; color: var(--te
 .neg-unidade { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .neg-unidade[hidden] { display: none; }
 .neg-unidade label { color: var(--text-dim); font-size: .8rem; }
+/* aba Marketing */
+.mk-canais { margin-top: 4px; display: flex; gap: 4px; flex-wrap: wrap; }
+/* largura FIXA: a linha que expande ocupa a largura da tabela e os itens rolam dentro dela, em vez de
+   alargar a tabela de campanhas e empurrar situação e botões para fora da tela */
+.mk-tab { table-layout: fixed; width: 100%; }
+.mk-tab > thead > tr > th:nth-child(1) { width: 34%; } .mk-tab > thead > tr > th:nth-child(2) { width: 17%; }
+.mk-tab > thead > tr > th:nth-child(3) { width: 13%; } .mk-tab > thead > tr > th:nth-child(7) { width: 6%; }
+.mk-tab > thead > tr > th:nth-child(4), .mk-tab > thead > tr > th:nth-child(5), .mk-tab > thead > tr > th:nth-child(6) { width: 10%; }
+.mk-tab tr.mk-det .tbl-wrap { max-height: none; overflow-x: auto; }
+.mk-tab tr.mk-on td { background: rgba(var(--accent-rgb), .07); }
+.mk-tab tr.mk-det > td { padding: 4px 12px 16px; background: rgba(var(--accent-rgb), .03); cursor: default; }
+.mk-det-topo { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 8px 0 10px; font-size: .8rem; }
+.mk-itens td { vertical-align: top; }
+.mk-itens td:not(.num), .mk-itens th { white-space: normal; }
+.mk-itens td.num, .mk-itens .mk-dec { white-space: nowrap; }
+.mk-itens { table-layout: fixed; min-width: 860px; }
+.mk-itens .mk-ck { width: 34px; }
+.mk-itens .mk-prod { width: 26%; }
+.mk-itens .mk-sit { width: 180px; }
+.mk-itens th.mk-dec { width: 86px; }
+.mk-itens .neg-st { white-space: normal; }
+.mk-itens .mk-dec { white-space: nowrap; }
+.mk-lote { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: .8rem; }
+.mk-lote[hidden] { display: none; }
+.mk-form { display: grid; gap: 14px; margin-top: 6px; }
+.mk-form input[type=text] { width: 100%; }
+.mk-datas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.mk-form label { display: grid; gap: 4px; }
+.neg-badge { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--orange); color: #111; font-size: .66rem;
+  font-weight: 700; text-align: center; line-height: 16px; margin-left: 4px; }
 @media (max-width: 700px) { body[data-page="negociacao"] .top-bar { padding: 12px 14px; } #neg-main { padding: 16px 12px 60px; } }
 .neg-kpis4 { grid-template-columns: repeat(4, 1fr); }
 .neg-itens-det { max-height: 280px; }

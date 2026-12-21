@@ -39,19 +39,23 @@ MOTIVOS_PERDA = {
 _FOLGA = 0.01
 
 
-def papel(role, gestor_compras, codcomprador):
+def papel(role, gestor_compras, codcomprador, marketing=False):
     """Quem a pessoa é dentro da Negociação.
 
     - **gestor**: acompanha todos os compradores e libera. Admin é sempre gestor; os demais,
       pela marca "Gestor de compras" do cadastro.
     - **comprador**: tem comprador vinculado no cadastro (o mesmo `codcomprador` que o Compras já
       usa como filtro inicial). Vê e mexe só nas negociações dele.
-    - **leitura**: tem a área Compras, mas nem é gestor nem comprador — vê, não registra.
+    - **marketing** (trade): só a aba Marketing — produto, preço e período da oferta, sem custo nem
+      margem. Marca "Trade marketing" do cadastro (21/12/2026).
+    - **leitura**: tem a área, mas nem é gestor nem comprador — vê, não registra.
     """
     if role == "admin" or gestor_compras:
         return "gestor"
     if codcomprador:
         return "comprador"
+    if marketing:
+        return "marketing"
     return "leitura"
 
 
@@ -84,6 +88,8 @@ def limpar_itens(itens):
             "qtunitcx": _f(it.get("qtunitcx")) or None,
             "perc_ipi": min(100.0, max(0.0, _f(it.get("perc_ipi")))),
             "perc_st": min(100.0, max(0.0, _f(it.get("perc_st")))),
+            # preço de venda na oferta (aba Marketing): só vale com a negociação numa campanha
+            "preco_oferta": round(_f(it.get("preco_oferta")), 4) or None,
         })
     return out
 

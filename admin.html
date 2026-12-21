@@ -259,6 +259,16 @@
           <input type="checkbox" id="f_gestor_compras" style="width:auto;">
           Gestor de compras (Negociação): acompanha todos os compradores e libera negociações
         </label>
+        <label id="lb_aprova_ofertas" style="display:none;align-items:center;gap:6px;cursor:pointer;margin-top:6px;"
+               title="Aprova ou recusa o preço de oferta das campanhas (encarte, Instagram, e-commerce…), item a item.">
+          <input type="checkbox" id="f_aprova_ofertas" style="width:auto;">
+          Aprova preços de oferta (Negociação › Marketing): direção comercial
+        </label>
+        <label id="lb_trade_marketing" style="display:none;align-items:center;gap:6px;cursor:pointer;margin-top:6px;"
+               title="Vê só a aba Marketing: campanhas, produtos, preço e período da oferta. Não vê custo, margem nem negociações.">
+          <input type="checkbox" id="f_trade_marketing" style="width:auto;">
+          Trade marketing (Negociação › Marketing): cria campanhas e vê as ofertas, sem custo nem margem
+        </label>
         <label id="lb_gestor_recebimento" style="display:none;align-items:center;gap:6px;cursor:pointer;margin-top:6px;"
                title="Configura os locais de recebimento: docas, horários, tempo de descarga e regras da agenda.">
           <input type="checkbox" id="f_gestor_recebimento" style="width:auto;">
@@ -700,6 +710,8 @@ function atualizarVisibilidadeRoleFields() {
   const gReceb = _modulos.includes('agendamento') && temAgendamento;
   const flex = (id, ok) => { const el = document.getElementById(id); if (el) el.style.display = ok ? 'flex' : 'none'; };
   flex('lb_gestor_compras', gCompras);
+  flex('lb_aprova_ofertas', gCompras);
+  flex('lb_trade_marketing', gCompras);
   flex('lb_gestor_recebimento', gReceb);
   mostrar('ff_gestores', gCompras || gReceb);
 }
@@ -811,6 +823,8 @@ function abrirNovo() {
   document.getElementById('f_email_proximo_pedido').checked = false;
   document.getElementById('f_pode_parametrizar').checked = false;
   document.getElementById('f_gestor_compras').checked = false;
+  document.getElementById('f_aprova_ofertas').checked = false;
+  document.getElementById('f_trade_marketing').checked = false;
   document.getElementById('f_gestor_recebimento').checked = false;
   document.getElementById('f_email_alerta_cobertura').checked = false;
   document.getElementById('f_ativo').checked = true;
@@ -848,6 +862,8 @@ function abrirEdicao(id) {
   document.getElementById('f_email_proximo_pedido').checked = !!u.email_proximo_pedido;
   document.getElementById('f_pode_parametrizar').checked = !!u.pode_parametrizar;
   document.getElementById('f_gestor_compras').checked = !!u.gestor_compras;
+  document.getElementById('f_aprova_ofertas').checked = !!u.aprova_ofertas;
+  document.getElementById('f_trade_marketing').checked = !!u.trade_marketing;
   document.getElementById('f_gestor_recebimento').checked = !!u.gestor_recebimento;
   document.getElementById('f_email_alerta_cobertura').checked = !!u.email_alerta_cobertura;
   document.getElementById('f_ativo').checked = !!u.ativo;
@@ -916,7 +932,11 @@ async function salvar() {
       relatorios_estoque: temCompras ? _relEstoqueSel.slice() : [],
     };
     // gestor dos módulos opcionais: só manda onde o módulo existe (o servidor também ignora fora dele)
-    if (_modulos.includes('negociacao')) body.gestor_compras = temNegociacao && document.getElementById('f_gestor_compras').checked;
+    if (_modulos.includes('negociacao')) {
+      body.gestor_compras = temNegociacao && document.getElementById('f_gestor_compras').checked;
+      body.aprova_ofertas = temNegociacao && document.getElementById('f_aprova_ofertas').checked;
+      body.trade_marketing = temNegociacao && document.getElementById('f_trade_marketing').checked;
+    }
     if (_modulos.includes('agendamento')) body.gestor_recebimento = areas.includes('agendamento') && document.getElementById('f_gestor_recebimento').checked;
     const senha = document.getElementById('f_senha').value.trim();
     if (senha) body.senha = senha;

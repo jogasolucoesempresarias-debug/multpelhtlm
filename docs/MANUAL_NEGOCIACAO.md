@@ -317,6 +317,29 @@ A aba **Orçamento** do Gestão de Estoque mostra o mesmo número.
 
 ---
 
+## 10A. Marketing: campanhas e preço de oferta
+
+Para encartes, Instagram, e-commerce, jornal e outras ações. Fica em **Marketing → Campanhas e ofertas**.
+
+1. **Criar a campanha** (trade marketing ou gestor): **＋ Nova campanha**, com o nome, onde a oferta aparece,
+   o período da oferta e até quando dá para negociar.
+2. **Pôr o preço de oferta** (comprador): na negociação, escolha a **Campanha de marketing**. Aparece a coluna
+   **Preço oferta** em cada produto. O painel ao lado mostra a margem na oferta, a margem com o preço de hoje
+   e avisa se algum produto ficou abaixo do custo. Salve: os preços vão para a aba Marketing.
+3. **Aprovar** (direção comercial): o número laranja no menu mostra quantos preços esperam você. Abra a
+   campanha e use ✓ (aprovar) ou ✕ (recusar, com o motivo), um a um ou marcando vários.
+4. **Divulgar** (trade marketing): a campanha mostra produto, preço de/por, desconto e situação. **PDF do
+   encarte** traz só os preços aprovados; **Excel** traz a lista inteira.
+
+Situações: **Esperando aprovação**, **Preço aprovado · negociando** (a negociação ainda não fechou),
+**Confirmado** (aprovado e negócio fechado), **Preço recusado**, **Negociação não fechou**.
+
+Mudou o preço de oferta depois de aprovado? Ele volta para "esperando aprovação". O trade marketing não vê
+custo, margem nem verba. O sistema não muda o preço no caixa: o cadastro da oferta no ERP segue o processo
+de sempre.
+
+---
+
 ## 11. Dúvidas comuns
 
 **A negociação foi para o gestor e eu não pedi.** Passou da sua alçada ou do seu orçamento do mês.

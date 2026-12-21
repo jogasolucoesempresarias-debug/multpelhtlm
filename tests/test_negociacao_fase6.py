@@ -50,7 +50,7 @@ def test_campos_de_digitar_nao_sao_type_number():
 def test_atalhos_de_teclado():
     assert "(e.ctrlKey || e.metaKey) && F && F.dados" in _JS, "Ctrl+Enter salva"
     assert "Enter: próximo produto · Ctrl+Enter: salvar · Esc: fechar" in _JS
-    assert _JS.count("onkeydown = proximaLinha(tb, inp)") == 2, "Enter anda nas caixas e no custo"
+    assert _JS.count("onkeydown = proximaLinha(tb, inp)") == 3, "Enter anda nas caixas, no custo e no preço de oferta"
 
 
 def test_tela_estreita():
