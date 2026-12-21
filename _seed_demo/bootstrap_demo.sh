@@ -43,6 +43,12 @@ if [ "${JA:-0}" -gt 1000 ]; then
     # Demo de SUPERMERCADO (DEMO_PERFIL=mercado): so Compras + Negociacao — usuarios de compras.
     if [ "${DEMO_PERFIL:-}" = "mercado" ]; then
         DEMO_SEED=1 python -X utf8 _seed_demo/seed_mercado_demo.py || echo "[bootstrap] usuarios do mercado falharam — o resto segue."
+        # Comercial (gestao de carteira) ligado na demo de mercado: diretor/supervisor/vendedor, metas e
+        # tratativas (o seeder de tratativas nao refaz as que ja existem)
+        case ",${MODULOS:-}," in *,comercial,*)
+            DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios do Comercial falharam — o resto segue."
+            DEMO_SEED=1 python -X utf8 _seed_demo/seed_tratativas_demo.py || echo "[bootstrap] tratativas falharam — o resto segue." ;;
+        esac
         # os pedidos de exemplo foram refeitos: sem limpar, o app mostraria os antigos do cache por meia hora
         python -X utf8 -c "import os, redis; redis.Redis(host=os.getenv('REDIS_HOST', 'localhost'), port=int(os.getenv('REDIS_PORT', '6379'))).flushall()" || true
     else
@@ -60,6 +66,9 @@ if [ "${DEMO_PERFIL:-}" = "mercado" ]; then
     # Supermercado: sem Comercial (metas de vendedor, usuarios de RCA e tratativas nao fazem sentido).
     echo "[bootstrap] 6/7 usuarios de compras (gestor + compradores)..."
     DEMO_SEED=1 python -X utf8 _seed_demo/seed_mercado_demo.py || echo "[bootstrap] usuarios do mercado falharam — o resto segue."
+    case ",${MODULOS:-}," in *,comercial,*)
+        DEMO_SEED=1 python -X utf8 _seed_demo/seed_usuarios_demo.py || echo "[bootstrap] usuarios do Comercial falharam — o resto segue." ;;
+    esac
 else
 echo "[bootstrap] 6/7 metas + admin..."
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_metas_demo.py
@@ -70,7 +79,7 @@ fi
 # nao roda la — sem este seed a aba abriria VAZIA na apresentacao comercial.
 echo "[bootstrap] 7/7 historico de estoque (aba Evolucao)..."
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_historico_demo.py --dias 90 || echo "[bootstrap] historico falhou — a aba Evolucao abre vazia, o resto da demo segue."
-if [ "${DEMO_PERFIL:-}" != "mercado" ]; then
+if [ "${DEMO_PERFIL:-}" != "mercado" ] || case ",${MODULOS:-}," in *,comercial,*) true ;; *) false ;; esac; then
 DEMO_SEED=1 python -X utf8 _seed_demo/seed_tratativas_demo.py --refazer || echo "[bootstrap] tratativas falharam — a pagina Tratativas abre vazia, o resto da demo segue."
 fi
 python -X utf8 - <<'PY'
@@ -78,9 +87,11 @@ import os, json, psycopg2
 c = psycopg2.connect(host=os.getenv("DB_HOST"), port=os.getenv("DB_PORT", "5432"),
                      dbname=os.getenv("DB_NAME"), user=os.getenv("DB_USER"), password=os.getenv("DB_PASSWORD"))
 cur = c.cursor()
+mods = [m.strip() for m in os.getenv("MODULOS", "comercial,compras").split(",")]
+areas = [a for a in ("comercial", "compras", "negociacao", "agendamento") if a in mods] or ["comercial", "compras"]
 cur.execute("UPDATE multpel_users SET areas=%s::jsonb, must_change_password=false WHERE email=%s",
-            (json.dumps(["comercial", "compras"]), os.getenv("ADMIN_EMAIL", "admin@multpel.com.br")))
-c.commit(); print("  admin liberado (comercial+compras)")
+            (json.dumps(areas), os.getenv("ADMIN_EMAIL", "admin@multpel.com.br")))
+c.commit(); print("  admin liberado (" + "+".join(areas) + ")")
 PY
 
 # limpa o cache (o prewarm do app pode ter cacheado vazio antes do seed terminar)

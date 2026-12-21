@@ -74,6 +74,13 @@ def _agendamento_ligado():
     return "agendamento" in [m.strip() for m in os.getenv("MODULOS", "").split(",")]
 
 
+def _areas_contratadas():
+    """As áreas de trabalho ligadas nesta demo (MODULOS), na ordem da tela inicial. O gestor e o admin
+    recebem TODAS: quem apresenta entra com um login só e mostra os módulos sem trocar de conta."""
+    mods = [m.strip() for m in os.getenv("MODULOS", "").split(",")]
+    return [a for a in ("comercial", "compras", "negociacao", "agendamento") if a in mods]
+
+
 def _locais_recebimento(cur):
     """Módulo Agendamento (fase 0): os locais de recebimento já configurados — docas e horários
     diferentes por loja, para a demo mostrar a estimativa de cada uma — e o porteiro."""
@@ -463,7 +470,11 @@ def main():
             from agendamento.store import DDL as AG_DDL
             cur.execute(AG_DDL)
         _upsert(cur, f"gestor@{DOMINIO}", "Gestor de Compras", senha, gestor=True,
-                areas=["compras", "negociacao", "agendamento"] if ag else None, gestor_receb=ag)
+                areas=_areas_contratadas() or None, gestor_receb=ag)
+        # o admin da stack também vê tudo o que está ligado (o bootstrap o criou só com Comercial + Compras)
+        if os.getenv("ADMIN_EMAIL") and _areas_contratadas():
+            cur.execute("UPDATE multpel_users SET areas = %s::jsonb WHERE email = %s",
+                        (json.dumps(_areas_contratadas()), os.getenv("ADMIN_EMAIL")))
         print(f"  gestor@{DOMINIO} -> gestor de compras" + (" e de recebimento" if ag else ""))
         if ag:
             _upsert(cur, f"recebimento@{DOMINIO}", "Portaria Recebimento", senha, areas=["agendamento"])
