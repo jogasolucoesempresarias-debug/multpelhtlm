@@ -19,6 +19,7 @@
   const AREAS = {
     comercial: { rotulo: 'Comercial', href: '/', dica: 'Vendas, carteira e metas' },
     compras: { rotulo: 'Gestão de Estoque', href: '/estoque/', dica: 'Reposição, ruptura, validade e pedidos' },
+    negociacao: { rotulo: 'Negociação', href: '/negociacao/', dica: 'Negociações, cotações e ofertas de fornecedores' },
     agendamento: { rotulo: 'Agendamento', href: '/agendamento/', dica: 'Agenda de recebimento e portaria' },
   };
   const ROTULO_ADMIN = 'Administração';
@@ -72,6 +73,7 @@
   function localAtual() {
     if (emCompras()) return 'compras';
     if (location.pathname.startsWith('/agendamento')) return 'agendamento';
+    if (location.pathname.startsWith('/negociacao')) return 'negociacao';
     if (emAdmin()) return 'admin';
     return 'comercial';
   }

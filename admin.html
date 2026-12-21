@@ -242,6 +242,10 @@
             <input type="checkbox" id="f_area_compras" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
             Gestão de Estoque
           </label>
+          <label id="lb_area_negociacao" style="display:none;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
+            <input type="checkbox" id="f_area_negociacao" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
+            Negociação
+          </label>
           <label id="lb_area_agendamento" style="display:none;align-items:center;gap:6px;cursor:pointer;font-weight:500;">
             <input type="checkbox" id="f_area_agendamento" style="width:auto;" onchange="atualizarVisibilidadeRoleFields()">
             Agendamento
@@ -685,12 +689,14 @@ function atualizarVisibilidadeRoleFields() {
   mostrar('ff_codsupervisor', temComercial && roleEfetivo === 'supervisor');
   mostrar('ff_segmentos',     temComercial);
 
-  mostrar('ff_codcomprador',       temCompras);
+  // a Negociação é módulo próprio (21/12/2026): o comprador vinculado vale para ela também
+  const temNegociacao = document.getElementById('f_area_negociacao').checked;
+  mostrar('ff_codcomprador',       temCompras || temNegociacao);
   mostrar('ff_relatorios_estoque', temCompras);
 
   // Gestores dos módulos opcionais (Negociação / Agendamento): só com o módulo e a área.
   const temAgendamento = document.getElementById('f_area_agendamento').checked;
-  const gCompras = _modulos.includes('negociacao') && temCompras;
+  const gCompras = _modulos.includes('negociacao') && temNegociacao;
   const gReceb = _modulos.includes('agendamento') && temAgendamento;
   const flex = (id, ok) => { const el = document.getElementById(id); if (el) el.style.display = ok ? 'flex' : 'none'; };
   flex('lb_gestor_compras', gCompras);
@@ -698,9 +704,10 @@ function atualizarVisibilidadeRoleFields() {
   mostrar('ff_gestores', gCompras || gReceb);
 }
 
-// Áreas de TRABALHO contratadas (o MODULOS também traz módulos que não são área, como a
-// negociação e a IA — contá-los mostrava o bloco de áreas, e o "Comercial", onde não há Comercial).
-const AREAS_MOD = ['comercial', 'compras', 'agendamento'];
+// Áreas de TRABALHO contratadas (o MODULOS também traz módulos que não são área, como a IA —
+// contá-los mostrava o bloco de áreas, e o "Comercial", onde não há Comercial). A Negociação virou
+// área própria em 21/12/2026 (vendida e medida à parte).
+const AREAS_MOD = ['comercial', 'compras', 'negociacao', 'agendamento'];
 const areasContratadas = () => _modulos.filter(m => AREAS_MOD.includes(m));
 
 // ── Fusão: acesso por área, comprador vinculado e relatórios de Compras ──
@@ -713,6 +720,7 @@ function areasDoModal() {
   const a = [];
   if (document.getElementById('f_area_comercial').checked) a.push('comercial');
   if (document.getElementById('f_area_compras').checked) a.push('compras');
+  if (document.getElementById('f_area_negociacao').checked) a.push('negociacao');
   if (document.getElementById('f_area_agendamento').checked) a.push('agendamento');
   return a.filter(x => areasContratadas().includes(x));
 }
@@ -721,6 +729,7 @@ function setAreasNoModal(areas) {
   const lista = Array.isArray(areas) && areas.length ? areas : ['comercial'];
   document.getElementById('f_area_comercial').checked = lista.includes('comercial');
   document.getElementById('f_area_compras').checked = lista.includes('compras');
+  document.getElementById('f_area_negociacao').checked = lista.includes('negociacao');
   document.getElementById('f_area_agendamento').checked = lista.includes('agendamento');
   const contratadas = areasContratadas();
   AREAS_MOD.forEach(a => { document.getElementById('lb_area_' + a).style.display = contratadas.includes(a) ? 'flex' : 'none'; });
@@ -881,6 +890,7 @@ async function salvar() {
 
     const areas = areasDoModal();
     const temCompras = areas.includes('compras');
+    const temNegociacao = areas.includes('negociacao');
     if (!areas.length) throw new Error('Marque ao menos uma área de acesso');
 
     const body = {
@@ -900,13 +910,13 @@ async function salvar() {
       email_cc: _ccList,
       segmentos_rfm: _modalSegmentosRfm.join(','),
       areas,
-      // Só manda o que a área comporta: sem Compras, limpa vínculo e relatórios em vez de
-      // deixar resíduo no banco de uma configuração que a pessoa não pode mais usar.
-      codcomprador: temCompras ? (extrairCodigo(document.getElementById('f_codcomprador').value) || null) : null,
+      // Só manda o que a área comporta: sem Compras nem Negociação, limpa o vínculo (e sem Compras,
+      // os relatórios) em vez de deixar resíduo de uma configuração que a pessoa não pode mais usar.
+      codcomprador: (temCompras || temNegociacao) ? (extrairCodigo(document.getElementById('f_codcomprador').value) || null) : null,
       relatorios_estoque: temCompras ? _relEstoqueSel.slice() : [],
     };
     // gestor dos módulos opcionais: só manda onde o módulo existe (o servidor também ignora fora dele)
-    if (_modulos.includes('negociacao')) body.gestor_compras = temCompras && document.getElementById('f_gestor_compras').checked;
+    if (_modulos.includes('negociacao')) body.gestor_compras = temNegociacao && document.getElementById('f_gestor_compras').checked;
     if (_modulos.includes('agendamento')) body.gestor_recebimento = areas.includes('agendamento') && document.getElementById('f_gestor_recebimento').checked;
     const senha = document.getElementById('f_senha').value.trim();
     if (senha) body.senha = senha;

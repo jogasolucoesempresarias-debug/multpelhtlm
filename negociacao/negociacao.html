@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>JOGA — Negociação</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/joga-mark.svg" type="image/svg+xml">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/tema.css">
+<!-- O visual (cartões, tabelas, gaveta, avisos) é o mesmo da Gestão de Estoque: reusa a folha dela,
+     sem depender da TELA nem do script dela. Módulo próprio desde 21/12/2026. -->
+<link rel="stylesheet" href="/static/estoque/estoque.css">
+<link rel="stylesheet" href="/static/negociacao/negociacao.css">
+<script>try{var t=localStorage.getItem("joga:tema");if(t==="claro")document.documentElement.dataset.tema=t;}catch(e){}</script>
+<!-- Menu PRÓPRIO do módulo (o joga-header.js lê antes de montar o menu lateral). Itens são âncoras:
+     a tela troca de visão sem recarregar. O "Painel do gestor" nasce oculto e só o gestor o vê. -->
+<script>
+window.JOGA_MENU = { home: '/negociacao/', nome: 'Negociação', grupos: [
+  { nome: 'Negociação', itens: [
+    { href: '#neg_painel', view: 'neg_painel', rotulo: 'Painel do gestor', ic: '📊', oculto: true },
+    { href: '#neg_lista', view: 'neg_lista', rotulo: 'Negociações', ic: '🤝' },
+    { href: '#neg_cotacoes', view: 'neg_cotacoes', rotulo: 'Cotações', ic: '🧾' },
+    { href: '#neg_ofertas', view: 'neg_ofertas', rotulo: 'Oportunidades', ic: '💡' },
+    { href: '#neg_conferencia', view: 'neg_conferencia', rotulo: 'Conferência com o ERP', ic: '🔎' },
+  ] },
+] };
+</script>
+</head>
+<body data-page="negociacao">
+<div class="top-bar" data-joga-header data-titulo="Negociação com fornecedores"></div>
+<script src="/static/joga-header.js"></script>
+
+<main id="neg-main">
+  <div class="neg-unidade" id="neg-unidade" hidden>
+    <label for="f-unidade">Unidade</label>
+    <select id="f-unidade" class="fb-control"></select>
+  </div>
+  <!-- as seções das abas são criadas pelo negociacao.js -->
+</main>
+
+<div class="overlay" id="overlay"></div>
+<aside class="drawer" id="drawer"></aside>
+
+<script src="/static/negociacao/base.js"></script>
+<script src="/static/negociacao/negociacao.js"></script>
+</body>
+</html>

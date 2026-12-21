@@ -776,17 +776,29 @@ prontos, então capacidade não é o gargalo. Medido no BI real: **~US$ 0,0014 p
 
 O comprador registra a negociação com o fornecedor e vê, antes de fechar, se ela cabe no
 orçamento, no estoque e no depósito; o gestor de compras acompanha todos e libera o que passa da
-alçada. Vive como um grupo a mais no menu da Gestão de Estoque e **lê** o que o Compras já calcula
-(orçamento, ficha do produto, lead time, verbas, pedidos) — não muda nenhuma conta dele.
+alçada. **Lê** o que o Compras já calcula (orçamento, ficha do produto, lead time, verbas,
+pedidos) pelas funções do `estoque/` — não muda nenhuma conta dele.
 
-- **Interruptor:** `MODULOS=...,compras,negociacao`. Desligado: `/negociacao/*` responde **404**
+- **Módulo PRÓPRIO da tela inicial (desde 21/12/2026), como o Agendamento:** área `negociacao`
+  (cartão no portal, seletor de área, caixinha no cadastro de usuário) e página `/negociacao/`
+  (`negociacao/negociacao.html` + `static/negociacao/base.js`, que dá as funções de tela que antes
+  vinham do `estoque.js`). Motivo: é vendido e medido **à parte** (comissão por módulo) e entra em
+  cliente que não contratou a Gestão de Estoque — `MODULOS=negociacao` sozinho funciona.
+  Guarda: login + área `negociacao` (`server._guard_negociacao`); o comprador vinculado e o
+  "gestor de compras" no cadastro valem com a área Negociação. ⚠️ Usuário antigo que usava a
+  Negociação pela área Compras precisa ganhar a área `negociacao` (na demo: rodar o seeder de novo).
+  Gate: `tests/test_negociacao_modulo_proprio.py`.
+- **Interruptor:** `MODULOS=...,negociacao`. Desligado: `/negociacao/*` responde **404**
   (inclusive sem login), a página `/estoque/` sai byte a byte igual ao arquivo e o navegador não
   pede nada do módulo. Gate: `tests/test_negociacao_modulo.py`.
-- **Costura com o Compras:** o servidor injeta `static/negociacao/negociacao.js` na página do
-  Compras **antes** do `estoque.js`, só quando ligado. O script põe o grupo e as abas no DOM e
-  deixa `window.NAV_EXTRA`/`window.VIEWS_EXTRA`, que o `estoque.js` consulta (dois ganchos de uma
-  linha, inertes sem o módulo). ⚠️ O `estoque/index.html` **não cita** o módulo — se citasse, a
-  instância sem ele baixaria o script.
+- **Costura com o Compras:** só o botão **Cotar** do Abastecimento. Com o módulo ligado e a área
+  Negociação, o servidor injeta `static/negociacao/ponte-compras.js` (antes do `estoque.js`), que
+  guarda os itens da sugestão e abre `/negociacao/#neg_cotacoes` com a cotação nova preenchida.
+  ⚠️ O `estoque/index.html` **não cita** o módulo — se citasse, a instância sem ele baixaria o script.
+- **Fechar = pedido gerado pelo próprio módulo** (`POST /negociacao/api/negociacoes/<id>/pedido`):
+  grava o pedido da plataforma (`origem='NEGOCIACAO'`, nº `N<id>`) uma vez só (trava por
+  negociação), com PDF (`/negociacao/api/pedidos/<id>.pdf`), planilha do ERP (`.xlsx`, a mesma do
+  Compras, chamada por dentro) e envio por e-mail (o endereço fica na ficha do fornecedor).
 - **Pacote** `negociacao/` (blueprint): `core.py` puro, `store.py` (DDL das tabelas `neg_*` + a
   coluna `multpel_users.gestor_compras`), `routes.py`. Import tolerante a falha no `server.py`
   (como o Agente de IA). As tabelas só nascem onde o módulo está ligado (`init_db.py`).

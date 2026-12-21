@@ -206,7 +206,7 @@ def test_telas_compartilhadas_conhecem_o_modulo_sem_mudar_o_resto():
     # portal: o cartão só aparece para quem tem a área (o /api/me já filtra pelos módulos)
     assert "agendamento: { rotulo: 'Agendamento', href: '/agendamento/'" in portal
     # Admin: áreas de TRABALHO (negociação e IA não são área); gestores só com o módulo
-    assert "const AREAS_MOD = ['comercial', 'compras', 'agendamento'];" in admin
+    assert "const AREAS_MOD = ['comercial', 'compras', 'negociacao', 'agendamento'];" in admin
     assert "if (_modulos.includes('agendamento')) body.gestor_recebimento" in admin
     # a página do módulo não carrega a linha "BI:" das telas de BI
     assert "fetch-resiliente.js\"></script>" not in pagina and "window.JOGA_MENU" in pagina

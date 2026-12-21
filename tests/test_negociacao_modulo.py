@@ -1,8 +1,9 @@
 """Gate do módulo Negociação, fase 0: o interruptor, o acesso e a costura com o Compras.
+(Módulo próprio, com área `negociacao`, desde 21/12/2026 — ver test_negociacao_modulo_proprio.)
 
 O que está em jogo é a promessa feita ao cliente que NÃO contratou (a Multpel): com o módulo
 desligado, nada muda — as rotas não existem, a página do Compras sai byte a byte igual e nenhum
-pedaço do módulo é baixado. Ligado, o acesso segue a mesma régua do Compras (login + área) e o
+pedaço do módulo é baixado. Ligado, o acesso é login + área `negociacao`, e o
 papel (gestor/comprador/leitura) sai do cadastro.
 """
 import re
@@ -32,7 +33,7 @@ def _usuario(email, areas, role="viewer", codcomprador=None):
 def logado(client):
     criados = []
 
-    def _entrar(email, areas='["compras"]', role="viewer", codcomprador=None):
+    def _entrar(email, areas='["compras", "negociacao"]', role="viewer", codcomprador=None):
         _usuario(email, areas, role, codcomprador)
         criados.append(email)
         login_as(client, email, "senha123")
@@ -72,13 +73,16 @@ def test_o_arquivo_da_pagina_nao_cita_o_modulo():
 
 # ───────────────── ligado: costura e acesso ─────────────────
 
-def test_ligado_a_pagina_traz_o_script_ANTES_do_estoque_js(client, logado, monkeypatch):
+def test_ligado_o_compras_so_traz_a_ponte_do_cotar_ANTES_do_estoque_js(client, logado, monkeypatch):
+    """Módulo próprio desde 21/12/2026: a tela é /negociacao/. No Compras entra só a ponte do
+    "Cotar", que o estoque.js procura no boot."""
     monkeypatch.setenv("MODULOS", LIGADO)
     logado("neg-on@teste.local")
     html = client.get("/estoque/").get_data(as_text=True)
-    neg = html.find("/static/negociacao/negociacao.js")
+    neg = html.find("/static/negociacao/ponte-compras.js")
     est = html.find("/static/estoque/estoque.js")
-    assert 0 < neg < est, "o grupo e as abas têm de estar no DOM quando o estoque.js iniciar"
+    assert 0 < neg < est
+    assert "/static/negociacao/negociacao.js" not in html
 
 
 def test_ligado_sem_login_pede_login(client, monkeypatch):
@@ -86,7 +90,7 @@ def test_ligado_sem_login_pede_login(client, monkeypatch):
     assert client.get("/negociacao/api/contexto").status_code == 401
 
 
-def test_ligado_sem_a_area_compras_nao_entra(client, logado, monkeypatch):
+def test_ligado_sem_a_area_negociacao_nao_entra(client, logado, monkeypatch):
     monkeypatch.setenv("MODULOS", LIGADO)
     logado("neg-sem@teste.local", areas='["comercial"]')
     assert client.get("/negociacao/api/contexto").status_code == 403

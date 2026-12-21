@@ -1,14 +1,11 @@
 'use strict';
 /* ═══════════════════════ Módulo Negociação — tela ═══════════════════════
-   Arquivo PRÓPRIO, injetado pelo servidor na página do Compras só quando o módulo está ligado
-   (`estoque/routes.index`). Carrega ANTES do estoque.js porque precisa:
-     1. pôr o grupo "Negociação", as abas e as seções no DOM — o estoque.js liga o clique das abas
-        e o joga-header monta o menu lateral lendo essas abas no boot;
-     2. deixar `window.NAV_EXTRA` (o grupo) e `window.VIEWS_EXTRA` (quem desenha cada aba), que o
-        estoque.js consulta.
-   As funções de desenho só rodam depois, quando o estoque.js já definiu `$`, `esc`, `getJSON`,
-   `money`, `int`, `dec`, `toast`, o drawer e o modal de pedido — este arquivo os REUSA.
-   Na instância sem o módulo (a Multpel) este arquivo nem é pedido.
+   Página PRÓPRIA do módulo (/negociacao/, área `negociacao`) desde 21/12/2026: a Negociação é
+   vendida e medida à parte e funciona sem a Gestão de Estoque contratada. Até então vivia dentro
+   da tela do Compras; as funções de tela que vinham do estoque.js (`$`, `esc`, `getJSON`, `money`,
+   `int`, `dec`, `toast`, a gaveta, `S` e `render()`) agora vêm do `base.js`, com o mesmo jeito.
+   Este arquivo cria as seções das abas e deixa `window.VIEWS_EXTRA` (quem desenha cada aba).
+   O "Cotar" do Abastecimento (no Compras) chega aqui pelo `ponte-compras.js`.
 
    ⚠️ Regras que a tela respeita (o servidor decide, a tela só mostra):
    - quantidade gravada é sempre em UNIDADES; caixa é só a forma de digitar;
@@ -25,32 +22,18 @@
   ];
 
   function montarDom() {
-    const grupos = document.getElementById('navgroups');
-    const tabs = document.getElementById('tabs');
-    const ancora = document.getElementById('v-cockpit');
-    if (!grupos || !tabs || !ancora) return false;
-    const g = document.createElement('div');
-    g.className = 'navgroup';
-    g.dataset.group = 'negociacao';
-    g.textContent = 'Negociação';
-    grupos.appendChild(g);
-    ABAS.forEach(([view, rotulo]) => {
-      const t = document.createElement('div');
-      t.className = 'tab';
-      t.dataset.view = view;
-      t.dataset.group = 'negociacao';
-      t.textContent = rotulo;
-      tabs.appendChild(t);
+    const main = document.getElementById('neg-main');
+    if (!main) return false;
+    ABAS.forEach(([view]) => {
       const s = document.createElement('section');
       s.className = 'view neg-view';
       s.id = 'v-' + view;
-      ancora.parentNode.appendChild(s);
+      main.appendChild(s);
     });
     return true;
   }
 
-  if (!montarDom()) return;   // página sem a estrutura esperada: não quebra o painel
-  window.NAV_EXTRA = { negociacao: ABAS.map(a => a[0]) };
+  if (!montarDom()) return;   // página sem a estrutura esperada: não quebra nada
 
   const NEG = window.NEG = { ctx: null, lista: [], filtro: { sit: 'andamento', comp: '', q: '' } };
   const ABERTOS = ['conversa', 'fornecedor', 'gestor', 'liberada'];
@@ -66,7 +49,7 @@
   const horaCurta = s => new Date(s).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
   const encerraTxt = k => k.encerra_em ? `${dataBR(k.encerra_em)} às ${horaCurta(k.encerra_em)}` : dataBR(k.prazo);
   const qs = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-  const unidade = () => (typeof S !== 'undefined' && S.unidade) || '';
+  const unidade = () => S.unidade || '';
   /* Número digitado do jeito brasileiro: "7,70", "1.234,56" e "60.000" (milhar) — o campo
      type=number do navegador recusa a vírgula ou lê "60.000" como 60 conforme a máquina. */
   const num = v => {
@@ -132,7 +115,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     contexto().then(c => { if (c && PAPEL[c.papel] && c.papel !== 'leitura') papelNoRodape(PAPEL[c.papel]); })
       .catch(() => {});
-    // o drawer é do Compras: o detalhe da negociação o alarga e devolve a largura ao fechar
+    // o detalhe da negociação alarga a gaveta e devolve a largura ao fechar
     const dr = document.getElementById('drawer');
     // ⚠️ Só remove se a classe ESTÁ lá: `classList.remove` regrava o atributo mesmo sem mudar nada,
     // o que dispara este mesmo observador — um laço que congelava a aba ao fechar o detalhe.
@@ -230,7 +213,7 @@
       <div class="k-value" ${cor ? `style="color:${cor}"` : ''}>${int(valor)}</div><div class="k-sub">${sub}</div></div>`;
   }
 
-  // ═════════════════════════ DETALHE (drawer do Compras) ═════════════════════════
+  // ═════════════════════════ DETALHE (gaveta lateral) ═════════════════════════
   const ROTULO_ACAO = {
     aguardar_fornecedor: 'Esperando fornecedor', retomar: 'Retomar conversa', pedir_aval: 'Pedir aval do gestor',
     liberar: 'Liberar', renegociar: 'Pedir para renegociar', fechar: 'Fechar negócio', nao_fechou: 'Não fechou',
@@ -371,29 +354,57 @@
     });
   }
 
-  /* Fechar = o pedido de compra que o comprador já conhece (caixas, impostos, PDF, planilha do
-     ERP), preenchido com o que foi negociado. O negócio só fica "fechado" quando o pedido é
-     LANÇADO — fechar o modal sem lançar deixa a negociação como estava. */
+  /* Fechar = gerar o pedido de compra com o que foi negociado (quantidade, custo, IPI e ST), aqui
+     mesmo: o módulo não depende da tela do Compras. O pedido é o mesmo de sempre — conta como
+     pendente no orçamento, sai em PDF e na planilha de importação do ERP, e a Conferência o liga
+     ao pedido do ERP. Confirmar primeiro; voltar sem confirmar deixa a negociação como estava. */
   function fecharComPedido(n) {
-    if (typeof modalPedido !== 'function') { toast('Pedido de compra indisponível nesta tela.', true); return; }
-    closeDrawer();
-    const idx = new Map((S.produtosAll || []).map(p => [p.codprod, p]));
-    const itens = n.itens.map(it => {
-      const p = idx.get(it.codprod);
-      const base = p && typeof _prodItem === 'function' ? _prodItem(p, +it.qt_un)
-        : { codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx };
-      return { ...base, qtd: +it.qt_un, custo_unit: +it.custo_un, perc_ipi: it.perc_ipi, perc_st: it.perc_st };
-    });
-    modalPedido({
-      fornecedor: n.fornecedor, codfornec: n.codfornec, itens,
-      onLancado: async pid => {
-        try {
-          await enviar(`/negociacao/api/negociacoes/${n.id}/acao`, { acao: 'fechar', pedido_id: pid, confirmo_vencida: !!n.confirmo_vencida, texto: pid ? `Pedido de compra nº ${pid} lançado.` : '' });
-          toast('Negócio fechado e pedido lançado ✓');
-        } catch (e) { toast('Pedido lançado, mas a negociação não fechou: ' + e.message, true); }
+    const dr = $('#drawer'), v = valores(n.itens);
+    const cx = it => { const f = +it.qtunitcx || 0; return f > 1 && (+it.qt_un) % f === 0 ? ` <span class="muted">(${int(it.qt_un / f)} cx)</span>` : ''; };
+    dr.innerHTML = `<span class="d-close">×</span>
+      <h2>Fechar negócio e gerar o pedido</h2>
+      <div class="d-cod">${esc(n.fornecedor)} · negociação nº ${n.id}</div>
+      <div class="tbl-wrap"><table class="neg-tab-res"><thead><tr><th>Produto</th><th class="r">Qtd (un)</th><th class="r">Custo un.</th><th class="r">Total</th></tr></thead><tbody>
+        ${n.itens.map(it => `<tr><td>${esc(it.descricao || it.codprod)} <span class="muted">· ${it.codprod}</span></td>
+          <td class="r num">${int(it.qt_un)}${cx(it)}</td><td class="r num">${money(+it.custo_un)}</td><td class="r num">${money(it.qt_un * it.custo_un)}</td></tr>`).join('')}
+      </tbody></table></div>
+      <p style="margin:14px 0">Mercadoria <b>${money(v.merc)}</b> · com impostos <b>${money(v.nf)}</b></p>
+      <p class="muted" style="margin-bottom:16px">O pedido nº N${n.id} fica registrado na plataforma. Depois você baixa o PDF e a planilha do ERP, ou manda ao fornecedor por e-mail.</p>
+      <div class="neg-acoes"><button class="btn primary" id="fp-ok">Fechar e gerar o pedido</button> <button class="btn" id="fp-volta">Voltar</button></div>`;
+    dr.querySelector('.d-close').onclick = closeDrawer;
+    $('#fp-volta').onclick = () => abrirDetalhe(n.id);
+    $('#fp-ok').onclick = async () => {
+      $('#fp-ok').disabled = true;
+      try {
+        const r = await enviar(`/negociacao/api/negociacoes/${n.id}/pedido`, { confirmo_vencida: !!n.confirmo_vencida });
+        toast('Negócio fechado e pedido gerado ✓');
         NEG.lista = []; if (S.view === 'neg_lista') renderLista(); if (S.view === 'neg_painel') renderPainel();
-      },
-    });
+        pedidoGerado(n, r);
+      } catch (e) { $('#fp-ok').disabled = false; toast(e.message, true); }
+    };
+  }
+
+  function pedidoGerado(n, r) {
+    const dr = $('#drawer'), pid = r.pedido_id;
+    dr.innerHTML = `<span class="d-close">×</span>
+      <h2>Pedido nº N${n.id} gerado ✓</h2>
+      <div class="d-cod">${esc(n.fornecedor)} · negociação nº ${n.id}</div>
+      <div class="neg-acoes" style="margin:12px 0 20px">
+        <a class="btn" href="/negociacao/api/pedidos/${pid}.pdf" target="_blank" rel="noopener">PDF do pedido</a>
+        <a class="btn" href="/negociacao/api/pedidos/${pid}.xlsx" title="Planilha de importação do pedido no ERP">Planilha do ERP</a>
+      </div>
+      <label class="muted" for="fp-email">Mandar ao fornecedor (o e-mail fica guardado na ficha dele)</label>
+      <div style="display:flex;gap:8px;margin-top:6px"><input type="text" id="fp-email" class="fb-control" style="flex:1" placeholder="pedidos@fornecedor.com.br" value="${esc(r.email_pedidos || '')}">
+        <button class="btn primary" id="fp-enviar">Enviar</button></div>
+      <div class="neg-acoes" style="margin-top:22px"><button class="btn" id="fp-ver">Ver a negociação</button></div>`;
+    dr.querySelector('.d-close').onclick = closeDrawer;
+    $('#fp-ver').onclick = () => abrirDetalhe(n.id);
+    $('#fp-enviar').onclick = async () => {
+      const b = $('#fp-enviar'); b.disabled = true;
+      try { await enviar(`/negociacao/api/pedidos/${pid}/enviar`, { email: $('#fp-email').value.trim() }); toast('Pedido enviado ao fornecedor ✓'); }
+      catch (e) { toast(e.message, true); }
+      b.disabled = false;
+    };
   }
 
   // ═════════════════════════ REGISTRAR / EDITAR (tela cheia) ═════════════════════════
@@ -444,7 +455,7 @@
     F = null;
   }
 
-  // Esc fecha a tela de registro ANTES do handler do Compras (que fecharia o drawer de trás)
+  // Esc fecha a tela de registro ANTES do handler da base (que fecharia a gaveta de trás)
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && F && !$('#neg-tela').hidden) { e.stopImmediatePropagation(); fecharForm(); }
     // Ctrl+Enter salva de qualquer campo (o botão principal decide se vai ao gestor)
@@ -1147,7 +1158,7 @@
     $('#of-fechar').onclick = volta;
     const abrirNeg = nid => { fecharCot(); NEG.lista = []; S.view = 'neg_lista'; render(); abrirDetalhe(nid); };
     const on = $('#of-neg'); if (on) on.onclick = () => abrirNeg(o.negociacao_id);
-    const pr = $('#of-prod'); if (pr) typeahead(pr, $('#of-prod-res'), async q => (await getJSON('/estoque/api/busca?' + qs({ q }))).produtos || [],
+    const pr = $('#of-prod'); if (pr) typeahead(pr, $('#of-prod-res'), async q => (await getJSON('/negociacao/api/produtos/busca?' + qs({ q }))).produtos || [],
       x => `<b>${esc(x.descricao)}</b> <span class="muted">· ${x.codprod}</span>`, async x => {
       try { await enviar(`/negociacao/api/oportunidades/${id}/produto`, { codprod: x.codprod }, 'PUT'); abrirOferta(id); } catch (e) { toast(e.message, true); }
     });
@@ -1294,7 +1305,7 @@
       t.querySelectorAll('.cot-tira').forEach(a => a.onclick = e => { e.preventDefault(); C.itens.delete(+a.closest('tr').dataset.cod); pintar(); });
       t.querySelectorAll('[data-tira]').forEach(a => a.onclick = e => { e.preventDefault(); C.forns.delete(+a.dataset.tira); pintar(); });
     };
-    typeahead($('#cot-prod'), $('#cot-prod-res'), async q => (await getJSON('/estoque/api/busca?' + qs({ q }))).produtos || [],
+    typeahead($('#cot-prod'), $('#cot-prod-res'), async q => (await getJSON('/negociacao/api/produtos/busca?' + qs({ q }))).produtos || [],
       x => `<b>${esc(x.descricao)}</b> <span class="muted">· ${x.codprod}</span>`,
       x => { if (!C.itens.has(x.codprod)) C.itens.set(x.codprod, { codprod: x.codprod, descricao: x.descricao, qtunitcx: x.qtunitcx, cx: 0 }); pintar(); });
     typeahead($('#cot-sugforn'), $('#cot-sugforn-res'), async q => (await getJSON('/negociacao/api/fornecedores?' + qs({ q }))).fornecedores || [],
@@ -1416,7 +1427,7 @@
       ${P.map(pe => `<tr><td><b>${esc(pe.n_pedido)}</b><div class="neg-sub">${pe.n_itens} ${pe.n_itens === 1 ? 'item' : 'itens'}</div></td><td>${esc(pe.fornecedor)}</td>
         <td class="r num">${R0(pe.valor_nf)}</td><td>${mail(pe)}</td><td>${erp(pe)}</td>
         <td class="r" style="white-space:nowrap"><a class="btn sm" target="_blank" rel="noopener" href="/negociacao/api/cotacoes/${j.cotacao.id}/pedidos/${pe.id}.pdf">PDF</a>
-          <a class="btn sm" href="/estoque/api/pedidos/${pe.id}.xlsx" title="Planilha de importação do pedido no ERP">Planilha do ERP</a>
+          <a class="btn sm" href="/negociacao/api/pedidos/${pe.id}.xlsx" title="Planilha de importação do pedido no ERP">Planilha do ERP</a>
           ${j.pode_mexer ? `<button class="btn sm" data-reenviar="${pe.id}">${pe.email_status === 'enviado' ? 'Reenviar' : 'Enviar'} e-mail</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>
       <div class="muted neg-mini" style="margin-top:6px">Importe a planilha no ERP. Quando o pedido aparecer lá, confirme com "É este": ele deixa de contar como pendente no Orçamento.</div>`;
@@ -1573,14 +1584,18 @@
     } catch (e) { el.innerHTML = `<div class="empty">Não foi possível abrir a conferência (${esc(e.message)}).</div>`; }
   }
 
-  /* "Cotar" no Abastecimento do Gestão de Estoque (o estoque.js mostra o botão só se esta função
-     existir — instância sem o módulo não muda nada): abre a cotação com os itens da sugestão, em
-     unidades (a mesma sugestão CEILADA do "Gerar pedido"). */
-  window.ABAST_COTAR = async gr => {
+  /* "Cotar" no Abastecimento da Gestão de Estoque: o `ponte-compras.js` guarda os itens da sugestão
+     (em unidades, a mesma sugestão CEILADA do "Gerar pedido") e abre esta página; aqui a cotação
+     nova já nasce com eles. Vale só por alguns minutos (um F5 depois não reabre). */
+  document.addEventListener('neg:pronto', async () => {
+    let p = null;
+    try { p = JSON.parse(sessionStorage.getItem('joga:neg:cotar') || 'null'); sessionStorage.removeItem('joga:neg:cotar'); } catch (e) { p = null; }
+    if (!p || !(Date.now() - (p.em || 0) < 5 * 60 * 1000) || !(p.itens || []).length) return;
     const c = await contexto();
     if (c.papel === 'leitura') { toast('Seu acesso é de leitura.', true); return; }
-    novaCotacao(c, { itens: (gr.itens || []).filter(it => (+it.qtd || 0) > 0).map(it => ({ codprod: it.codprod, descricao: it.descricao, qtunitcx: it.qtunitcx, qt_un: +it.qtd })) });
-  };
+    novaCotacao(c, { itens: p.itens });
+  });
 
   window.VIEWS_EXTRA = { neg_painel: renderPainel, neg_lista: renderLista, neg_cotacoes: renderCotacoes, neg_ofertas: renderOfertas, neg_conferencia: renderConferencia };
+  negBoot();
 })();

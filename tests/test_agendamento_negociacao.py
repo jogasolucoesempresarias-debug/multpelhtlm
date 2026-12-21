@@ -56,7 +56,7 @@ def _virar_comprador(email, cod):
     import json
     import server
     conn = server.get_db(); cur = conn.cursor()
-    cur.execute("UPDATE multpel_users SET codcomprador = %s, areas = %s::jsonb WHERE email = %s", (cod, json.dumps(["compras"]), email))
+    cur.execute("UPDATE multpel_users SET codcomprador = %s, areas = %s::jsonb WHERE email = %s", (cod, json.dumps(["compras", "negociacao"]), email))
     conn.commit(); cur.close(); conn.close()
 
 

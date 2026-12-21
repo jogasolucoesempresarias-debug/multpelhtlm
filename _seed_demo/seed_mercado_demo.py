@@ -49,7 +49,7 @@ def _comprador_do_setor(cur, codepto):
 
 def _upsert(cur, email, nome, senha, role="viewer", codcomprador=None, gestor=False, areas=None,
             gestor_receb=False):
-    areas = areas or ["compras"]
+    areas = areas or ["compras", "negociacao"]   # a Negociação é área própria desde 21/12/2026
     cur.execute("SELECT id FROM multpel_users WHERE email = %s", (email,))
     r = cur.fetchone()
     padrao = areas[0] if len(areas) == 1 else "portal"
@@ -463,7 +463,7 @@ def main():
             from agendamento.store import DDL as AG_DDL
             cur.execute(AG_DDL)
         _upsert(cur, f"gestor@{DOMINIO}", "Gestor de Compras", senha, gestor=True,
-                areas=["compras", "agendamento"] if ag else None, gestor_receb=ag)
+                areas=["compras", "negociacao", "agendamento"] if ag else None, gestor_receb=ag)
         print(f"  gestor@{DOMINIO} -> gestor de compras" + (" e de recebimento" if ag else ""))
         if ag:
             _upsert(cur, f"recebimento@{DOMINIO}", "Portaria Recebimento", senha, areas=["agendamento"])

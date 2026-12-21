@@ -1,12 +1,12 @@
 # Manual do módulo NEGOCIAÇÃO — JOGA Analytics
 
-**Para quem compra e para quem aprova.** Este manual explica as cinco telas do grupo
-**Negociação** (dentro de Gestão de Estoque), na ordem em que o trabalho acontece: registrar a
+**Para quem compra e para quem aprova.** Este manual explica as cinco telas do módulo
+**Negociação** (um cartão próprio na tela inicial, como o Agendamento), na ordem em que o trabalho acontece: registrar a
 conversa com o fornecedor, pedir e dar o aval, cotar com vários fornecedores, fechar, conferir no
 ERP e planejar o recebimento.
 
-> O módulo é opcional: só aparece na empresa que o contratou. Quem não tem acesso ao Gestão de
-> Estoque não vê o grupo.
+> O módulo é opcional: só aparece na empresa que o contratou, e funciona mesmo sem o Gestão de
+> Estoque. Quem acessa é quem tem a área **Negociação** marcada no cadastro de usuário (Administração).
 
 ---
 
@@ -131,9 +131,11 @@ Tudo fica na **conversa** da negociação, com quem fez e quando.
 
 ## 6. Fechar negócio
 
-No detalhe: **Fechar negócio** abre o **pedido de compra já preenchido** com os produtos,
-quantidades e custos negociados. Confira e lance como qualquer pedido da plataforma. "Fechar sem
-gerar pedido" existe para quando o pedido foi feito direto no ERP.
+No detalhe: **Fechar negócio** mostra o **pedido de compra já preenchido** com os produtos,
+quantidades e custos negociados. Confira e clique **Fechar e gerar o pedido**: o pedido (nº N + o
+número da negociação) fica registrado na plataforma, e na mesma tela você baixa o **PDF**, a
+**planilha do ERP** ou manda ao fornecedor por **e-mail** (o endereço fica guardado na ficha dele).
+"Fechar sem gerar pedido" existe para quando o pedido foi feito direto no ERP.
 
 ---
 

@@ -52,7 +52,7 @@ def montar(cot, alt, hoje=None):
     return out
 
 
-def pdf(pedido, itens, cot, empresa, entrega):
+def pdf(pedido, itens, cot, empresa, entrega, referencia=None):
     """PDF do pedido com tudo o que a especificação lista: número do pedido e da cotação, empresa,
     filial e endereço de entrega, itens (quantidade e embalagem), preço, subtotal, frete, total,
     condição de pagamento e prazo."""
@@ -71,7 +71,7 @@ def pdf(pedido, itens, cot, empresa, entrega):
     frete = core._f(pedido.get("frete"))
     merc = sum(core._f(i.get("valor")) for i in itens)
     el = [Paragraph(f"Pedido de compra nº {pedido.get('n_pedido')}", h),
-          Paragraph(f"Cotação nº {cot['id']} · {cot.get('titulo') or ''} · emitido em {date.today().strftime('%d/%m/%Y')}", p),
+          Paragraph(f"{referencia[0] if referencia else 'Cotação nº ' + str(cot['id']) + ' · ' + (cot.get('titulo') or '')} · emitido em {date.today().strftime('%d/%m/%Y')}", p),
           Spacer(1, 8),
           Table([[Paragraph(f"<b>Comprador</b><br/>{empresa.get('razao', '')}<br/>CNPJ {empresa.get('cnpj', '')}"
                             f"<br/>Contato: {cot.get('comprador') or '—'}", p),
@@ -102,8 +102,8 @@ def pdf(pedido, itens, cot, empresa, entrega):
                                                                   ("FONTNAME", (0, 2), (-1, 2), "Helvetica-Bold"),
                                                                   ("LINEABOVE", (0, 2), (-1, 2), .8, colors.black)])),
            Spacer(1, 14),
-           Paragraph("Pedido gerado a partir da cotação acima, com os preços, quantidades e condições da proposta enviada pelo "
-                     "fornecedor. Em caso de divergência, fale com o comprador antes de faturar.", p)]
+           Paragraph(referencia[1] if referencia else "Pedido gerado a partir da cotação acima, com os preços, quantidades e condições da "
+                     "proposta enviada pelo fornecedor. Em caso de divergência, fale com o comprador antes de faturar.", p)]
     doc.build(el)
     return buf.getvalue()
 

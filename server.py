@@ -273,9 +273,9 @@ def admin_required(f):
 # fica com 1 área efetiva e cai direto no Compras, sem nenhum caso especial no código.
 MODULOS = [m.strip() for m in os.getenv('MODULOS', 'comercial,compras').split(',') if m.strip()]
 
-AREAS_VALIDAS = ('comercial', 'compras', 'agendamento')
+AREAS_VALIDAS = ('comercial', 'compras', 'negociacao', 'agendamento')
 # Onde cada área começa (fonte única do destino; o portal e o cabeçalho têm a mesma lista no front).
-HOME_AREA = {'comercial': '/', 'compras': '/estoque/', 'agendamento': '/agendamento/'}
+HOME_AREA = {'comercial': '/', 'compras': '/estoque/', 'negociacao': '/negociacao/', 'agendamento': '/agendamento/'}
 
 
 def normalizar_areas(bruto):
@@ -346,17 +346,35 @@ else:
     print('[MODULOS] Compras desativado nesta instância — blueprint /estoque não registrado.')
 
 # ── Módulo Negociação (opcional, por instância: MODULOS=...,negociacao) ──
+# Módulo PRÓPRIO da tela inicial desde 21/12/2026 (área `negociacao`), como o Agendamento: é vendido e
+# medido à parte (comissão por módulo) e entra em cliente que não comprou o Gestão de Estoque. Lê os
+# mesmos dados do ERP pelas funções do `estoque/`, mas não depende da TELA nem das rotas do Compras.
 # Registrado SEMPRE e barrado pela guarda do próprio módulo, que lê a env a cada requisição e
-# responde 404 quando desligado (testável sem reimportar o app). Depois dela vem a mesma guarda
-# do Compras: login + área `compras`. ⚠️ Import TOLERANTE A FALHA, como o do Agente de IA: um erro
+# responde 404 quando desligado (testável sem reimportar o app). Depois dela vem a guarda da
+# área: login + área `negociacao`. ⚠️ Import TOLERANTE A FALHA, como o do Agente de IA: um erro
 # no módulo opcional não pode derrubar o boot do app inteiro — numa instância que nem o usa.
 try:
     from negociacao import bp as negociacao_bp, bp_publico as cotacao_publica_bp
 except Exception as _e_neg:                                        # noqa: BLE001
     negociacao_bp = cotacao_publica_bp = None
     print(f"[MODULOS] Negociação indisponível ({_e_neg}) — /negociacao responde 404.")
+
+
+def _guard_negociacao():
+    """Login + acesso à área Negociação, para tudo sob /negociacao. Se o módulo está ligado quem diz
+    é a guarda do próprio módulo (lê a env a cada requisição, 404 quando desligado); aqui só a área."""
+    negado = login_required(lambda: None)()
+    if negado is not None:
+        return negado
+    if 'negociacao' not in (session.get('areas') or []):
+        if '/api/' in request.path:
+            return jsonify({'ok': False, 'error': 'Sem acesso ao módulo Negociação'}), 403
+        destino = destino_pos_login()
+        return redirect(destino) if destino else Response('Sem acesso ao módulo Negociação', status=403)
+
+
 if negociacao_bp is not None:
-    negociacao_bp.before_request(_guard_estoque)
+    negociacao_bp.before_request(_guard_negociacao)
     app.register_blueprint(negociacao_bp)
     # Página PÚBLICA da cotação (o fornecedor responde sem login). SEM a guarda de login, de
     # propósito: quem protege é o código do link + a guarda própria (negociacao/publico.py).
@@ -466,9 +484,10 @@ def _guard_comercial():
                 destino = destino_pos_login()
                 if destino and destino != '/':
                     return redirect(destino)
-            if 'compras' in MODULOS:
-                return redirect('/estoque/')
-            return redirect('/agendamento/' if 'agendamento' in MODULOS else '/login')
+            for area in ('compras', 'negociacao', 'agendamento'):
+                if area in MODULOS:
+                    return redirect(HOME_AREA[area])
+            return redirect('/login')
         if '/api/' in p:
             return jsonify({'ok': False, 'error': 'Módulo Comercial não contratado'}), 404
         return Response('Módulo Comercial não contratado', status=404)

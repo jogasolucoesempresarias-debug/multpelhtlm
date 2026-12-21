@@ -98,6 +98,7 @@
     <div class="escolha" id="escolha">
       <button type="button" data-area="comercial">Comercial</button>
       <button type="button" data-area="compras">Gestão de Estoque</button>
+      <button type="button" data-area="negociacao">Negociação</button>
       <button type="button" data-area="agendamento">Agendamento</button>
     </div>
     <div class="status" id="status"></div>
@@ -112,7 +113,9 @@ const AREAS = {
                desc: 'Dashboard, carteira RFM, vendedores, categorias, metas e cobertura.' },
   compras:   { rotulo: 'Gestão de Estoque', href: '/estoque/', ico: '📦',
                desc: 'Abastecimento, ruptura, validade, pedidos, orçamento e giro.' },
-  // só aparece onde o módulo está ligado (o /api/me já devolve as áreas ∩ módulos contratados)
+  // só aparecem onde o módulo está ligado (o /api/me já devolve as áreas ∩ módulos contratados)
+  negociacao: { rotulo: 'Negociação', href: '/negociacao/', ico: '🤝',
+               desc: 'Negociações com fornecedores, cotações, oportunidades e aval do gestor.' },
   agendamento: { rotulo: 'Agendamento', href: '/agendamento/', ico: '🚚',
                desc: 'Agenda de recebimento, portaria e pontualidade dos fornecedores.' },
 };

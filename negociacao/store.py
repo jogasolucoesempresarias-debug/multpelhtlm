@@ -709,6 +709,36 @@ def gerar_pedidos(cid, pedidos):
         return ids
 
 
+def pedido_da_negociacao(neg_id, d):
+    """Grava o pedido da negociação UMA vez (trava a negociação; se já tem pedido, devolve o que existe).
+    → (id, gravou_agora)."""
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("neg:pedido:" + str(neg_id),))
+        cur.execute("SELECT pedido_id FROM neg_negociacao WHERE id = %s", (neg_id,))
+        r = cur.fetchone()
+        if r and r[0]:
+            return r[0], False
+        cur.execute("""INSERT INTO estoque_pedidos (data_pedido, mes, comprador, codfornec, fornecedor, n_pedido, valor, valor_nf,
+                         status, obs, origem) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'ABERTO',%s,'NEGOCIACAO') RETURNING id""",
+                    (d["data_pedido"], d["mes"], d.get("comprador"), d["codfornec"], d["fornecedor"], d["n_pedido"], d["valor"],
+                     d["valor_nf"], d.get("obs")))
+        pid = cur.fetchone()[0]
+        for it in d["itens"]:
+            cur.execute("""INSERT INTO estoque_pedido_itens (pedido_id, codprod, descricao, qtunitcx, qtd, custo_unit, valor, perc_ipi, perc_st)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                        (pid, it["codprod"], it.get("descricao"), it.get("qtunitcx"), it["qtd"], it["custo_unit"], it["valor"],
+                         it.get("perc_ipi"), it.get("perc_st")))
+        cur.execute("UPDATE neg_negociacao SET pedido_id = %s WHERE id = %s", (pid, neg_id))
+        return pid, True
+
+
+def negociacao_do_pedido(pid):
+    with _conn() as c, c.cursor() as cur:
+        cur.execute("SELECT id FROM neg_negociacao WHERE pedido_id = %s AND excluido_em IS NULL", (pid,))
+        r = cur.fetchone()
+    return obter(r[0]) if r else None
+
+
 def pedido_email_registrar(pid, ok, info):
     with _conn() as c, c.cursor() as cur:
         cur.execute("""UPDATE estoque_pedidos SET email_status = %s, email_info = %s,

@@ -1287,8 +1287,9 @@ def _preco_venda_map(filiais, dias=PRECO_VENDA_DIAS):
 
 
 # ───────────────────────── páginas ─────────────────────────
-_NEG_TAG = ('<link rel="stylesheet" href="/static/negociacao/negociacao.css">\n'
-            '<script src="/static/negociacao/negociacao.js"></script>\n')
+# A Negociação é módulo PRÓPRIO desde 21/12/2026 (página /negociacao/). Aqui só entra a ponte do botão "Cotar" do
+# Abastecimento, e só para quem também tem a área Negociação.
+_NEG_TAG = '<script src="/static/negociacao/ponte-compras.js"></script>\n'
 _ESTOQUE_JS = '<script src="/static/estoque/estoque.js"></script>'
 
 
@@ -1299,11 +1300,12 @@ def _negociacao_ligada():
 
 @bp.route("/")
 def index():
-    """Página do painel. Com o módulo Negociação ligado, entra o script dele ANTES do estoque.js
-    (é ele quem acrescenta o grupo e as abas, e o estoque.js precisa encontrá-los no boot).
+    """Página do painel. Com o módulo Negociação ligado (e a pessoa com a área dele), entra a ponte do botão "Cotar"
+    do Abastecimento ANTES do estoque.js, que a procura no boot.
     ⚠️ Desligado — a Multpel — a página sai byte a byte igual ao arquivo, e o navegador não faz
     nenhuma requisição ao módulo (gate: tests/test_negociacao_modulo.py)."""
-    if not _negociacao_ligada():
+    from flask import session
+    if not _negociacao_ligada() or "negociacao" not in (session.get("areas") or []):
         return send_from_directory(_PKG_DIR, "index.html")
     with open(os.path.join(_PKG_DIR, "index.html"), encoding="utf-8") as f:
         html = f.read()

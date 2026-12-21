@@ -145,7 +145,7 @@ def entrar(client):
         _criar_usuario(email, "senha123", role="viewer", must_change=False)
         import server
         conn = server.get_db(); cur = conn.cursor()
-        cur.execute("UPDATE multpel_users SET areas='[\"compras\"]'::jsonb, ativo=true, codcomprador=%s, "
+        cur.execute("UPDATE multpel_users SET areas='[\"compras\",\"negociacao\"]'::jsonb, ativo=true, codcomprador=%s, "
                     "gestor_compras=%s WHERE email=%s", (codcomprador, gestor, email))
         conn.commit(); cur.close(); conn.close()
         criados.append(email)

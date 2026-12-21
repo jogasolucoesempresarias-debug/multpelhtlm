@@ -16,7 +16,7 @@ Recalcular aqui seria a segunda implementação de um número que a tela do lado
 import os
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, current_app, jsonify, request, session
+from flask import Blueprint, Response, current_app, jsonify, request, session
 
 from estoque import core as EC
 from estoque import routes as ER
@@ -28,9 +28,10 @@ bp = Blueprint("negociacao", __name__, url_prefix="/negociacao")
 
 
 def ligado():
-    """O módulo está habilitado nesta instância? (`MODULOS=...,negociacao`)"""
+    """O módulo está habilitado nesta instância? (`MODULOS=...,negociacao`). Independe do Compras: os dados do
+    ERP vêm das funções do `estoque/`, que existem mesmo com a tela do Compras desligada."""
     mods = [m.strip() for m in os.getenv("MODULOS", "comercial,compras").split(",") if m.strip()]
-    return "negociacao" in mods and "compras" in mods
+    return "negociacao" in mods
 
 
 @bp.before_request
@@ -161,6 +162,8 @@ def api_contexto():
         "enderecos": store.config("enderecos") or {},
         "sem_recebimento": store.config("sem_recebimento", core.SEM_RECEBIMENTO_PADRAO),
         "dias_semana": core.DIAS_SEMANA,
+        # a página própria do módulo escolhe a unidade (loja, rede) como o Compras fazia no cabeçalho dele
+        "unidades": [{"id": k, "nome": u.get("nome") or k} for k, u in ER.UNIDADES.items()], "unidade_padrao": ER.UNIDADE_PADRAO,
         "status": core.STATUS, "abertos": core.ABERTOS, "tipos": core.TIPOS,
         "motivos_perda": core.MOTIVOS_PERDA,
     })
@@ -425,6 +428,27 @@ _TEXTO_ACAO = {
 }
 
 
+def _validar_acao(neg, q, body, acao, texto):
+    """(status novo, texto) da ação — ou (None, resposta de erro). Fonte única de "pode fechar?" para o botão de fechar
+    sem pedido e para o fechar que gera o pedido."""
+    motivo_perda = body.get("motivo_perda")
+    motivos = []
+    if acao == "fechar" and neg.get("tipo") == "oportunidade" and neg["status"] in core.ABERTOS:
+        of = store.oferta_da_negociacao(neg["id"])
+        if of and oportunidade.vencida(of, core.agora_brt().date()):
+            venceu = core._dia(of["validade"]).strftime("%d/%m/%Y")
+            if body.get("confirmo_vencida") is not True:
+                return None, _erro(f"A oferta do fornecedor venceu em {venceu}. Confirme com ele antes de fechar.", 409)
+            texto = f"Oferta vencida em {venceu}: o fornecedor confirmou que mantém. {texto}".strip()
+    if acao == "fechar" and neg["status"] in core.ABERTOS:
+        motivos, _o, _a = _avaliar(neg["codcomprador"], float(neg.get("valor_nf") or 0), excluir=neg["id"])
+    try:
+        return core.transicao(neg["status"], acao, q["papel"], _eh_dono(q, neg), motivos,
+                              neg.get("valor_nf"), neg.get("valor_liberado"), texto, motivo_perda), texto
+    except ValueError as e:
+        return None, _erro(str(e), 403 if "não pode" in str(e) else 400)
+
+
 @bp.route("/api/negociacoes/<int:neg_id>/acao", methods=["POST"])
 def api_acao(neg_id):
     q = _quem()
@@ -434,21 +458,9 @@ def api_acao(neg_id):
     body = request.get_json(silent=True) or {}
     acao, texto = body.get("acao"), (body.get("texto") or "").strip()[:1000]
     motivo_perda = body.get("motivo_perda")
-    motivos = []
-    if acao == "fechar" and neg.get("tipo") == "oportunidade" and neg["status"] in core.ABERTOS:
-        of = store.oferta_da_negociacao(neg_id)
-        if of and oportunidade.vencida(of, core.agora_brt().date()):
-            venceu = core._dia(of["validade"]).strftime("%d/%m/%Y")
-            if body.get("confirmo_vencida") is not True:
-                return _erro(f"A oferta do fornecedor venceu em {venceu}. Confirme com ele antes de fechar.", 409)
-            texto = f"Oferta vencida em {venceu}: o fornecedor confirmou que mantém. {texto}".strip()
-    if acao == "fechar" and neg["status"] in core.ABERTOS:
-        motivos, _o, _a = _avaliar(neg["codcomprador"], float(neg.get("valor_nf") or 0), excluir=neg_id)
-    try:
-        novo = core.transicao(neg["status"], acao, q["papel"], _eh_dono(q, neg), motivos,
-                              neg.get("valor_nf"), neg.get("valor_liberado"), texto, motivo_perda)
-    except ValueError as e:
-        return _erro(str(e), 403 if "não pode" in str(e) else 400)
+    novo, texto = _validar_acao(neg, q, body, acao, texto)
+    if novo is None:
+        return texto
     extra = {}
     if acao == "liberar":
         extra["valor_liberado"] = neg.get("valor_nf")
@@ -464,6 +476,130 @@ def api_acao(neg_id):
     frase = " ".join(t for t in (base, texto) if t)
     store.acao(neg_id, q, acao, neg["status"], novo, frase, extra)
     return jsonify({"ok": True, "status": novo})
+
+
+# ───────────────────────── fechar = pedido de compra, gerado aqui mesmo ─────────────────────────
+@bp.route("/api/negociacoes/<int:neg_id>/pedido", methods=["POST"])
+def api_fechar_com_pedido(neg_id):
+    """Fecha o negócio e gera o PEDIDO DA PLATAFORMA com o que foi negociado (quantidade em unidades, custo, IPI e
+    ST). O mesmo pedido de sempre: conta como pendente no Orçamento, sai na planilha de importação do ERP e em PDF,
+    e a Conferência o liga ao pedido do ERP com certeza. Não depende da tela do Compras (o módulo é vendido sozinho).
+    Dois cliques nunca geram dois pedidos (`store.pedido_da_negociacao` trava a negociação)."""
+    q = _quem()
+    neg = store.obter(neg_id)
+    if not neg or not _pode_ver(q, neg):
+        return _erro("Negociação não encontrada.", 404)
+    body = request.get_json(silent=True) or {}
+    if neg["status"] == "fechada" and neg.get("pedido_id"):
+        return jsonify({"ok": True, "pedido_id": neg["pedido_id"], "repetido": True})
+    novo, texto = _validar_acao(neg, q, body, "fechar", (body.get("texto") or "").strip()[:1000])
+    if novo is None:
+        return texto
+    hoje = date.today()
+    itens = [{"codprod": it["codprod"], "descricao": it.get("descricao"), "qtunitcx": core._f(it.get("qtunitcx")) or None,
+              "qtd": core._f(it["qt_un"]), "custo_unit": round(core._f(it["custo_un"]), 6),
+              "valor": round(core._f(it["qt_un"]) * core._f(it["custo_un"]), 2),
+              "perc_ipi": core._f(it.get("perc_ipi")), "perc_st": core._f(it.get("perc_st"))} for it in neg["itens"]]
+    pid, novo_ped = store.pedido_da_negociacao(neg_id, {
+        "data_pedido": hoje.isoformat(), "mes": hoje.isoformat()[:7], "comprador": neg.get("comprador"),
+        "codfornec": neg["codfornec"], "fornecedor": neg["fornecedor"], "n_pedido": f"N{neg_id}",
+        "valor": round(core._f(neg.get("valor_merc")), 2), "valor_nf": round(core._f(neg.get("valor_nf")), 2),
+        "obs": f"Negociação nº {neg_id}", "itens": itens})
+    if novo_ped or (store.obter(neg_id) or {}).get("status") != "fechada":   # 2º clique não repete o histórico
+        store.acao(neg_id, q, "fechar", neg["status"], novo, f"Negócio fechado. Pedido de compra nº N{neg_id} gerado. {texto}".strip(),
+                   {"pedido_id": pid})
+    return jsonify({"ok": True, "pedido_id": pid, "status": novo, **_ficha_email(neg["codfornec"])})
+
+
+def _ficha_email(codfornec):
+    return {"email_pedidos": (store.fornecedor_fichas([codfornec]).get(codfornec) or {}).get("email_pedidos")}
+
+
+def _pedido_da_casa(pid, q):
+    """(pedido, itens, origem) de um pedido gerado PELO módulo (negociação ou cotação), que o usuário pode ver."""
+    pe = ES.pedido_get(pid) if ES.ensure() else None
+    if not pe or pe.get("origem") not in ("NEGOCIACAO", "COTACAO"):
+        return None, None, None
+    if pe["origem"] == "NEGOCIACAO":
+        neg = store.negociacao_do_pedido(pid)
+        if not neg or not _pode_ver(q, neg):
+            return None, None, None
+        return pe, ES.pedido_itens(pid), neg
+    cot = store.cotacao_obter(pe.get("cotacao_id")) if pe.get("cotacao_id") else None
+    if not cot or not (q["papel"] in ("gestor", "leitura") or q["codcomprador"] == cot.get("codcomprador")):
+        return None, None, None
+    return pe, ES.pedido_itens(pid), cot
+
+
+def _pdf_do_pedido(pe, itens, ref):
+    from . import pedidos as P
+    if pe["origem"] == "COTACAO":
+        itens = next((x["itens"] for x in store.pedidos_da_cotacao(ref["id"]) if x["id"] == pe["id"]), itens)
+        return P.pdf(pe, itens, ref, ER.MULTPEL_EMPRESA, _entrega(ref))
+    return P.pdf(pe, itens, {"id": ref["id"], "titulo": "", "comprador": ref.get("comprador")}, ER.MULTPEL_EMPRESA,
+                 _entrega({"codfilial": ref.get("filial_entrega")}),
+                 referencia=(f"Negociação nº {ref['id']}", "Pedido gerado a partir da negociação acima, com os preços, quantidades e "
+                                                           "condições combinados com o fornecedor. Em caso de divergência, fale com o comprador antes de faturar."))
+
+
+@bp.route("/api/pedidos/<int:pid>.pdf")
+def api_pedido_pdf(pid):
+    pe, itens, ref = _pedido_da_casa(pid, _quem())
+    if not pe:
+        return _erro("Pedido não encontrado.", 404)
+    return Response(_pdf_do_pedido(pe, itens, ref), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="pedido_{pe["n_pedido"]}.pdf"'})
+
+
+@bp.route("/api/pedidos/<int:pid>.xlsx")
+def api_pedido_planilha(pid):
+    """A planilha de importação do ERP — a MESMA do Gestão de Estoque (chamada por dentro, sem passar pela rota dele:
+    o Compras pode nem estar contratado nesta instância)."""
+    pe, _itens, _ref = _pedido_da_casa(pid, _quem())
+    if not pe:
+        return _erro("Pedido não encontrado.", 404)
+    return ER.api_pedido_xlsx(pid)
+
+
+@bp.route("/api/pedidos/<int:pid>/enviar", methods=["POST"])
+def api_pedido_enviar(pid):
+    """Manda o PDF ao fornecedor. O e-mail informado fica na ficha dele (vale para as próximas)."""
+    from . import pedidos as P
+    q = _quem()
+    if q["papel"] == "leitura":
+        return _erro("Seu acesso é de leitura.", 403)
+    pe, itens, ref = _pedido_da_casa(pid, q)
+    if not pe:
+        return _erro("Pedido não encontrado.", 404)
+    para = str((request.get_json(silent=True) or {}).get("email") or "").strip().lower()[:200]
+    if not para or "@" not in para or " " in para:
+        return _erro("Digite o e-mail de pedidos do fornecedor.")
+    store.fornecedor_ficha_salvar(pe["codfornec"], {"email_pedidos": para}, q["id"])
+    from html import escape
+    emp = ER.MULTPEL_EMPRESA.get("razao") or "Comprador"
+    ok, info = P.enviar_email(para, f"Pedido de compra nº {pe['n_pedido']} — {emp}",
+                              f"<p>Olá,</p><p>Segue o <b>pedido de compra nº {escape(str(pe['n_pedido']))}</b> da {escape(emp)}.</p>"
+                              f"<p>Total: <b>{P._brl(pe.get('valor_nf') or pe.get('valor'))}</b>. O PDF está em anexo.</p>",
+                              [(f"pedido_{pe['n_pedido']}.pdf", _pdf_do_pedido(pe, itens, ref))])
+    store.pedido_email_registrar(pid, ok, info)
+    if not ok:
+        return _erro(f"Não foi possível enviar: {info}.", 502)
+    return jsonify({"ok": True})
+
+
+@bp.route("/")
+def pagina():
+    """A tela do módulo. Módulo próprio da tela inicial (área `negociacao`), como o Agendamento."""
+    from flask import send_from_directory
+    return send_from_directory(os.path.dirname(os.path.abspath(__file__)), "negociacao.html")
+
+
+@bp.route("/api/produtos/busca")
+def api_produtos_busca():
+    """Busca de produto por nome ou código para os formulários do módulo (cotação, oportunidade). Antes usava a
+    busca do Compras, que não existe onde só a Negociação foi contratada."""
+    _quem()
+    return ER.api_busca()
 
 
 # ───────────────────────── compradores: orçamento e alçada (gestor) ─────────────────────────
