@@ -75,7 +75,7 @@ def test_campanha_invalida(body, erro):
 def test_situacao_margem_e_desconto():
     assert marketing.situacao("aprovada", "fechada")[0] == "confirmada"
     assert marketing.situacao("aprovada", "conversa")[0] == "aprovada"
-    assert marketing.situacao("aguardando", "nao_fechou")[0] == "nao_fechou"
+    assert marketing.situacao("aguardando", "perdida")[0] == "nao_fechou"
     assert marketing.margem(10, 7.5) == 25.0 and marketing.margem(10, 0) is None
     assert marketing.desconto(10, 8) == 20.0
 
@@ -188,3 +188,20 @@ def test_negociacao_sem_campanha_nao_vai_para_a_aba(client, mk, entrar):  # noqa
     assert r.status_code == 200
     from negociacao import store
     assert store.obter(r.get_json()["id"])["campanha_id"] is None, "campanha que não existe é ignorada"
+
+
+def test_negociacao_que_nao_fechou_sai_da_conta_e_nao_se_aprova(client, mk, entrar):  # noqa: F811
+    """A negociação perdida fica com status "perdida": o item dela não espera aprovação nem conta no aviso."""
+    entrar("mk-g7@teste.local", gestor=True)
+    cid = _campanha(client)
+    nid = _neg(client, cid)
+    _sql("UPDATE multpel_users SET aprova_ofertas = true WHERE email = 'mk-g7@teste.local'")
+    antes = client.get("/negociacao/api/contexto").get_json()["ofertas_aguardando"]
+    r = client.post(f"/negociacao/api/negociacoes/{nid}/acao", json={"acao": "nao_fechou", "motivo_perda": "preco"})
+    assert r.status_code == 200, r.get_json()
+    assert _itens(client, cid)[0]["situacao"] == "nao_fechou"
+    assert client.get("/negociacao/api/contexto").get_json()["ofertas_aguardando"] == antes - 1
+    k = next(x for x in client.get("/negociacao/api/campanhas").get_json()["campanhas"] if x["id"] == cid)
+    assert k["n_aguardando"] == 0 and k["n_itens"] == 0
+    r = client.post(f"/negociacao/api/campanhas/{cid}/decidir", json={"aprovar": True, "itens": [{"negociacao_id": nid, "codprod": 2001}]})
+    assert r.get_json()["decididos"] == 0

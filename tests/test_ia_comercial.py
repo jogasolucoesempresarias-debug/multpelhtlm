@@ -538,7 +538,8 @@ def test_seed_de_usuarios_da_demo_tem_as_tres_travas():
     assert 'DEMO_USUARIOS_SENHA' in src and "'viewer'" in src.replace('"', "'")
     assert 'ON CONFLICT (ano, mes, codusur) DO NOTHING' in src                           # nunca sobrescreve meta
     boot = Path('_seed_demo/bootstrap_demo.sh').read_text(encoding='utf-8')
-    assert boot.count('seed_usuarios_demo.py') == 2      # 1º boot E redeploy de demo já populada
+    # 1º boot E redeploy de demo já populada — nos dois perfis (o de mercado só com o Comercial ligado, 21/12/2026)
+    assert boot.count('seed_usuarios_demo.py') == 4
 
 
 # ══════════════ 3ª rodada — pedidos do João Victor (26/09/2026) ══════════════

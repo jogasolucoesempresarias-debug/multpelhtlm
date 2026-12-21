@@ -70,7 +70,7 @@ def limpar_campanha(body):
 
 def situacao(status, neg_status):
     """A situação do item na aba Marketing (código, rótulo)."""
-    if neg_status == "nao_fechou":
+    if neg_status == "perdida":          # a negociação que não fechou fica com status "perdida"
         cod = "nao_fechou"
     elif status == "aprovada":
         cod = "confirmada" if neg_status == "fechada" else "aprovada"
@@ -99,11 +99,11 @@ def para_marketing(item):
 def campanhas(incluir_encerradas=True):
     with store._conn() as c, c.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT k.*,
-                         count(o.codprod) FILTER (WHERE n.status <> 'nao_fechou') AS n_itens,
-                         count(o.codprod) FILTER (WHERE o.status = 'aguardando' AND n.status <> 'nao_fechou') AS n_aguardando,
-                         count(o.codprod) FILTER (WHERE o.status = 'aprovada' AND n.status <> 'nao_fechou') AS n_aprovados,
+                         count(o.codprod) FILTER (WHERE n.status <> 'perdida') AS n_itens,
+                         count(o.codprod) FILTER (WHERE o.status = 'aguardando' AND n.status <> 'perdida') AS n_aguardando,
+                         count(o.codprod) FILTER (WHERE o.status = 'aprovada' AND n.status <> 'perdida') AS n_aprovados,
                          count(o.codprod) FILTER (WHERE o.status = 'aprovada' AND n.status = 'fechada') AS n_confirmados,
-                         count(o.codprod) FILTER (WHERE o.status = 'recusada' AND n.status <> 'nao_fechou') AS n_recusados
+                         count(o.codprod) FILTER (WHERE o.status = 'recusada' AND n.status <> 'perdida') AS n_recusados
                        FROM neg_campanha k
                        LEFT JOIN neg_oferta_preco o ON o.campanha_id = k.id
                        LEFT JOIN neg_negociacao n ON n.id = o.negociacao_id AND n.excluido_em IS NULL
@@ -170,7 +170,7 @@ def aguardando():
     with store._conn() as c, c.cursor() as cur:
         cur.execute("""SELECT count(*) FROM neg_oferta_preco o
                        JOIN neg_campanha k ON k.id = o.campanha_id AND k.excluido_em IS NULL
-                       JOIN neg_negociacao n ON n.id = o.negociacao_id AND n.excluido_em IS NULL AND n.status <> 'nao_fechou'
+                       JOIN neg_negociacao n ON n.id = o.negociacao_id AND n.excluido_em IS NULL AND n.status <> 'perdida'
                        WHERE o.status = 'aguardando'""")
         return cur.fetchone()[0]
 
@@ -202,7 +202,7 @@ def decidir(cid, chaves, aprovar, motivo, quem):
                              decidido_em = now()
                            FROM neg_negociacao n
                            WHERE o.negociacao_id = %s AND o.codprod = %s AND o.campanha_id = %s AND o.status <> %s
-                             AND n.id = o.negociacao_id AND n.excluido_em IS NULL AND n.status <> 'nao_fechou'
+                             AND n.id = o.negociacao_id AND n.excluido_em IS NULL AND n.status <> 'perdida'
                            RETURNING o.preco_por""",
                         (novo, motivo if not aprovar else None, quem.get("id"), quem.get("nome"), neg_id, codprod, cid, novo))
             row = cur.fetchone()

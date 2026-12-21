@@ -222,8 +222,8 @@ def _negociacoes(cur, hoje, refazer=False):
         return 0
     # cotações também: o que sobrou de teste (links de fornecedor de mentira) não fica na demo
     cotacoes_demo.apagar(cur)
-    cur.execute("""DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_item;
-                   DELETE FROM neg_negociacao;""")
+    cur.execute("""DELETE FROM neg_vinculo; DELETE FROM neg_evento; DELETE FROM neg_oferta_preco; DELETE FROM neg_campanha;
+                   DELETE FROM neg_item; DELETE FROM neg_negociacao;""")
     rng = random.Random(7)
     comps = _compradores(cur)
     cur.execute("SELECT id, nome FROM multpel_users WHERE gestor_compras AND email = %s", (f"gestor@{DOMINIO}",))
@@ -316,6 +316,109 @@ def _negociacoes(cur, hoje, refazer=False):
     cur.execute("""INSERT INTO neg_config (chave, valor) VALUES ('demo_ancora', %s)
                    ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor""", (json.dumps(hoje.isoformat()),))
     return n
+
+
+# ───── aba Marketing: campanhas com preço de oferta em cada situação ─────
+# (nome, canais, início, fim e prazo para negociar em dias a partir de hoje, observação, grupo)
+_CAMPANHAS = [
+    ("Ofertas de Natal", ["encarte", "instagram", "jornal"], -26, -3, -33, "Encarte de 8 páginas nas duas lojas", "natal"),
+    ("Encarte da semana", ["encarte", "instagram"], -2, 4, -6, "Capa com mercearia e açougue", "semana"),
+    ("Ofertas de verão", ["encarte", "ecommerce", "jornal"], 9, 22, 5, "Bebidas, mercearia e limpeza", "verao"),
+    ("Festival de frios e hortifrúti", ["instagram", "pdv"], 18, 24, 12, "Hortifrúti, frios e laticínios", "churrasco"),
+]
+_MOTIVO_RECUSA = "Margem abaixo do mínimo para encarte. Tenta mais 5% de desconto com o fornecedor."
+
+
+def _rs(v):
+    return f"R$ {v:.2f}".replace(".", ",")
+
+
+def _preco_oferta(preco, custo, desconto):
+    """Preço "de prateleira" (termina em ,x9), abaixo do preço de hoje."""
+    por = int(preco * (1 - desconto) * 10) / 10 + 0.09
+    if por >= preco:
+        por -= 0.10
+    return round(max(por, 0.09), 2)
+
+
+def _campanhas_demo(cur, hoje):
+    """Campanhas de exemplo para a aba Marketing, ligadas às negociações de exemplo: uma encerrada (histórico,
+    tudo confirmado), uma em vigor (aprovados, um negociando e um que não fechou), uma próxima com preços
+    esperando aprovação e um recusado, e a do segundo comprador esperando. Só semeia onde não há campanha nenhuma."""
+    import random
+    cur.execute("SELECT count(*) FROM neg_campanha")
+    if cur.fetchone()[0]:
+        return 0
+    cur.execute("""SELECT id, status, codcomprador, criado_por, criado_em FROM neg_negociacao
+                   WHERE excluido_em IS NULL ORDER BY criado_em, id""")
+    negs = cur.fetchall()
+    if not negs:
+        return 0
+    rng = random.Random(11)
+    cur.execute("SELECT id, nome FROM multpel_users WHERE email = %s", (f"gestor@{DOMINIO}",))
+    g = cur.fetchone() or (None, "Gestor de Compras")
+    cur.execute("SELECT codcomprador FROM multpel_users WHERE email = %s", (f"comprador2@{DOMINIO}",))
+    r = cur.fetchone()
+    acougue = r[0] if r else None
+    fechadas = [n for n in negs if n[1] == "fechada"]
+    abertas = [n for n in negs if n[1] in ("conversa", "fornecedor", "gestor")]
+    grupos = {
+        "natal": [(n, "aprovada") for n in fechadas[:3]],
+        "semana": [(n, "aprovada") for n in fechadas[3:]] + [(n, "aprovada") for n in negs if n[1] == "liberada"]
+                  + [(n, "aprovada") for n in [x for x in negs if x[1] == "perdida"][-1:]],
+        "churrasco": [(n, "aguardando") for n in abertas if acougue and n[2] == acougue],
+    }
+    resto = [n for n in abertas if not (acougue and n[2] == acougue)]
+    grupos["verao"] = [(n, "recusada" if i == 0 else "aprovada" if i == 1 else "aguardando") for i, n in enumerate(resto)]
+    nomes = {}
+    cur.execute("SELECT id, nome FROM multpel_users")
+    for uid, nome in cur.fetchall():
+        nomes[uid] = nome
+    n_itens = 0
+    for nome, canais, ini, fim, prazo, obs, grupo in _CAMPANHAS:
+        if not grupos.get(grupo):
+            continue
+        criada = datetime.combine(hoje + timedelta(days=min(prazo, ini) - 10), datetime.min.time()).replace(hour=10)
+        cur.execute("""INSERT INTO neg_campanha (nome, canais, inicio, fim, prazo_negociacao, obs, criado_por, criado_nome, criado_em)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (nome, json.dumps(canais), hoje + timedelta(days=ini), hoje + timedelta(days=fim),
+                     hoje + timedelta(days=prazo), obs, g[0], "Trade Marketing", criada))
+        cid = cur.fetchone()[0]
+        for (nid, _st, _cc, autor, criado), situ in grupos[grupo]:
+            cur.execute("UPDATE neg_negociacao SET campanha_id = %s WHERE id = %s", (cid, nid))
+            cur.execute("SELECT id, codprod, descricao, custo_un, preco_venda FROM neg_item WHERE negociacao_id = %s ORDER BY id", (nid,))
+            mandados = []
+            for iid, codprod, desc, custo, preco in cur.fetchall():
+                custo, preco = float(custo or 0), float(preco or 0)
+                if preco <= 0:
+                    continue
+                por = _preco_oferta(preco, custo, 0.02 if situ == "recusada" else rng.uniform(0.08, 0.18))
+                if situ != "recusada" and por < custo * 1.04:
+                    por = _preco_oferta(preco, custo, max(0.0, 1 - custo * 1.08 / preco))
+                cur.execute("UPDATE neg_item SET preco_oferta = %s WHERE id = %s", (por, iid))
+                mandado = criado + timedelta(hours=1)
+                decidido = criado + timedelta(hours=5) if situ != "aguardando" else None
+                cur.execute("""INSERT INTO neg_oferta_preco (negociacao_id, codprod, campanha_id, preco_por, status, motivo,
+                                 decidido_por, decidido_nome, decidido_em, atualizado_em)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                            (nid, codprod, cid, por, situ, _MOTIVO_RECUSA if situ == "recusada" else None,
+                             g[0] if decidido else None, g[1] if decidido else None, decidido, mandado))
+                mandados.append((desc, preco, por))
+                if decidido:
+                    cur.execute("""INSERT INTO neg_evento (negociacao_id, quando, usuario_id, usuario_nome, tipo, texto)
+                                   VALUES (%s,%s,%s,%s,'oferta',%s)""",
+                                (nid, decidido, g[0], g[1],
+                                 f"Preço de oferta {'APROVADO' if situ == 'aprovada' else 'RECUSADO'} ({nome}): {desc} de "
+                                 f"{_rs(preco)} por {_rs(por)}."
+                                 + (f" Motivo: {_MOTIVO_RECUSA}" if situ == "recusada" else "")))
+                n_itens += 1
+            if mandados:
+                cur.execute("""INSERT INTO neg_evento (negociacao_id, quando, usuario_id, usuario_nome, tipo, texto)
+                               VALUES (%s,%s,%s,%s,'oferta',%s)""",
+                            (nid, criado + timedelta(hours=1), autor, nomes.get(autor, "Comprador"),
+                             f"{len(mandados)} {'preço' if len(mandados) == 1 else 'preços'} de oferta para aprovação ({nome}): "
+                             + "; ".join(f"{d} por {_rs(p)}" for d, _pv, p in mandados) + "."))
+    return n_itens
 
 
 # ───── o "ERP" das negociações fechadas (fase 4: conferência negociado × pedido × verba) ─────
@@ -430,6 +533,11 @@ def _avancar(cur, hoje):
                          entrega_prevista = entrega_prevista + %(d)s, prazo_resposta = prazo_resposta + %(d)s,
                          verba_vencimento = verba_vencimento + %(d)s""", {"d": dias})
         cur.execute("UPDATE neg_evento SET quando = quando + %s * interval '1 day'", (dias,))
+        # as campanhas de exemplo andam junto (senão a "em vigor" vira encerrada em uma semana)
+        cur.execute("""UPDATE neg_campanha SET inicio = inicio + %(d)s, fim = fim + %(d)s, prazo_negociacao = prazo_negociacao + %(d)s,
+                         criado_em = criado_em + %(d)s * interval '1 day'""", {"d": dias})
+        cur.execute("""UPDATE neg_oferta_preco SET decidido_em = decidido_em + %(d)s * interval '1 day',
+                         atualizado_em = atualizado_em + %(d)s * interval '1 day'""", {"d": dias})
         if _agendamento_ligado():        # a agenda anda junto; o dia de hoje se refaz sozinho ao abrir
             cur.execute("""UPDATE ag_agendamento SET dia = dia + %(d)s, inicio = inicio + %(d)s * interval '1 day',
                              fim = fim + %(d)s * interval '1 day', chegou_em = chegou_em + %(d)s * interval '1 day',
@@ -475,7 +583,12 @@ def main():
         if os.getenv("ADMIN_EMAIL") and _areas_contratadas():
             cur.execute("UPDATE multpel_users SET areas = %s::jsonb WHERE email = %s",
                         (json.dumps(_areas_contratadas()), os.getenv("ADMIN_EMAIL")))
-        print(f"  gestor@{DOMINIO} -> gestor de compras" + (" e de recebimento" if ag else ""))
+        print(f"  gestor@{DOMINIO} -> gestor de compras" + (" e de recebimento" if ag else "") + " · aprova preços de oferta")
+        # aba Marketing: o gestor da demo aprova ofertas (um login só mostra tudo) e o trade marketing tem login próprio
+        cur.execute("UPDATE multpel_users SET aprova_ofertas = true WHERE email = %s", (f"gestor@{DOMINIO}",))
+        _upsert(cur, f"marketing@{DOMINIO}", "Trade Marketing", senha, areas=["negociacao"])
+        cur.execute("UPDATE multpel_users SET trade_marketing = true WHERE email = %s", (f"marketing@{DOMINIO}",))
+        print(f"  marketing@{DOMINIO} -> trade marketing (só a aba Marketing, sem custo nem margem)")
         if ag:
             _upsert(cur, f"recebimento@{DOMINIO}", "Portaria Recebimento", senha, areas=["agendamento"])
             print(f"  recebimento@{DOMINIO} -> só o Agendamento (portaria)")
@@ -492,6 +605,7 @@ def main():
         _alcadas(cur)
         n = _negociacoes(cur, hoje, refazer=a.refazer)
         print(f"  negociações de exemplo: {n}")
+        print(f"  campanhas de marketing: {_campanhas_demo(cur, hoje)} preço(s) de oferta")
         if n:
             print("  pedidos e verbas no ERP das fechadas: %s pedido(s), %s verba(s)" % _erp_das_fechadas(cur, hoje))
             print(f"  recebimento: capacidade por filial e {_recebimento(cur, hoje)} pedido(s) no dia lotado")

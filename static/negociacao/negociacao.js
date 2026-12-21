@@ -1655,7 +1655,7 @@
           ${L.map(k => `<tr class="neg-linha ${MK.aberta === k.id ? 'mk-on' : ''}" data-mk="${k.id}" tabindex="0">
               <td><b>${esc(k.nome)}</b><div class="mk-canais">${(k.canais || []).map(c2 => `<span class="neg-tag">${esc(canais[c2] || c2)}</span>`).join(' ')}</div></td>
               <td>${dataBR(k.inicio)} a ${dataBR(k.fim)}</td>
-              <td class="${k.prazo_negociacao && k.prazo_negociacao.slice(0, 10) < hoje && k.fim.slice(0, 10) >= hoje ? 'neg-ruim' : ''}">${k.prazo_negociacao ? dataBR(k.prazo_negociacao) : '—'}</td>
+              <td class="${k.prazo_negociacao && k.prazo_negociacao.slice(0, 10) < hoje && k.inicio.slice(0, 10) > hoje ? 'neg-ruim' : ''}" title="${k.prazo_negociacao && k.prazo_negociacao.slice(0, 10) < hoje && k.inicio.slice(0, 10) > hoje ? 'O prazo para negociar acabou e a oferta ainda não começou' : ''}">${k.prazo_negociacao ? dataBR(k.prazo_negociacao) : '—'}</td>
               <td class="r num">${int(k.n_itens)}</td>
               <td class="r num ${+k.n_aguardando ? 'neg-ruim' : ''}">${int(k.n_aguardando)}</td>
               <td class="r num">${int(k.n_aprovados)}${+k.n_confirmados ? `<div class="neg-sub">${int(k.n_confirmados)} confirmados</div>` : ''}</td>
