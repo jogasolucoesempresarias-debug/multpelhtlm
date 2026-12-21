@@ -11863,6 +11863,71 @@ def _avancar_demo():
         print(f"[DEMO] avancar_demo falhou: {e}")
 
 
+_ALERTA_BI_MEM = {}   # estado se o Redis cair: evita repetir o mesmo aviso a cada passagem
+_ALERTA_BI_VISTOS = set()   # modelos já olhados desde que o app ligou (o 1º olhar não avisa problema velho)
+
+
+def _alerta_bi_estado(nome, novo=None):
+    """Lê (ou grava) o último aviso enviado de um modelo."""
+    key = _cache_ns(f'alerta_bi:{nome}')
+    try:
+        if novo is not None:
+            _ALERTA_BI_MEM[nome] = novo
+            _R.set(key, json.dumps(novo))
+            return novo
+        raw = _R.get(_cache_ns(f'alerta_bi:{nome}'))
+        return json.loads(raw) if raw else _ALERTA_BI_MEM.get(nome, {})
+    except redis.RedisError:
+        return _ALERTA_BI_MEM.get(nome, {})
+
+
+def _verificar_refresh_bi():
+    """Avisa por e-mail (ALERTA_BI_PARA) quando um modelo do Power BI que o app lê não atualiza.
+    A regra está em `alerta_bi.py`. Desligado na demo, sem CRON_HABILITADO ou sem destinatário."""
+    import alerta_bi
+    from datetime import datetime
+    para = alerta_bi.destinatarios(os.getenv('ALERTA_BI_PARA', ''))
+    if not (CRON_HABILITADO and para and resend.api_key) or CONFIG['data_source'] == 'postgres':
+        return
+    modelos = [('RCA', CONFIG['dataset_id'], 'o Comercial')]
+    if 'compras' in os.getenv('MODULOS', 'comercial,compras'):
+        from estoque import pbi as _pbi_est
+        modelos.append(('Estoque', _pbi_est.CONFIG['dataset_id'], 'a Gestão de Estoque'))
+    modelos.append(('META', META_DATASET_ID, 'a página de Metas'))
+    agora = datetime.now(alerta_bi.BRT)
+    for nome, ds, usado_em in modelos:
+        try:
+            base = f"https://api.powerbi.com/v1.0/myorg/groups/{CONFIG['group_id']}/datasets/{ds}"
+            cab = {'Authorization': f'Bearer {get_token_cached()}'}
+            hist = requests.get(f'{base}/refreshes?$top=20', headers=cab, timeout=30)
+            agenda = requests.get(f'{base}/refreshSchedule', headers=cab, timeout=30)
+            hist.raise_for_status()
+            agenda.raise_for_status()
+            aval = alerta_bi.avaliar(hist.json().get('value', []), agenda.json(), agora)
+            acao = alerta_bi.decidir(aval, _alerta_bi_estado(nome), agora,
+                                     primeira=nome not in _ALERTA_BI_VISTOS)
+            _ALERTA_BI_VISTOS.add(nome)
+            if acao == 'silenciar':
+                _alerta_bi_estado(nome, {'tipo': aval['tipo'], 'avisado_em': agora.isoformat(),
+                                         'silencioso': True})
+                _log_background(f'alerta_bi:{nome}:silenciado')
+                continue
+            if acao == 'limpar':
+                _alerta_bi_estado(nome, {})
+                _log_background(f'alerta_bi:{nome}:limpo')
+                continue
+            if not acao:
+                continue
+            assunto, corpo = alerta_bi.montar(acao, nome, usado_em, aval, agora)
+            resend.Emails.send({'from': RESEND_FROM, 'to': para, 'subject': assunto, 'html': corpo})
+            # Só grava depois de enviar: se o envio falhar, a próxima passagem tenta de novo.
+            _alerta_bi_estado(nome, {'tipo': aval['tipo'], 'avisado_em': agora.isoformat()})
+            _log_background(f'alerta_bi:{nome}:{acao}')
+        except Exception as e:                                        # noqa: BLE001
+            print(f"[alerta-bi] {nome}: {e}")
+            _log_background(f'alerta_bi:{nome}:erro', erro=str(e)[:500])
+
+
 def _start_scheduler():
     """Inicia APScheduler in-process. Roda a cada 5min. Idempotente."""
     global _scheduler
@@ -11898,6 +11963,8 @@ def _start_scheduler():
         # Demo: avanca a base sintetica ate hoje. 4h05 — bem antes da janela da foto, para que a
         # foto do dia ja saia sobre a base atualizada (senao a serie da Evolucao fica um dia atras).
         _scheduler.add_job(_avancar_demo, 'cron', hour=4, minute=5, id='demo_avancar')
+        # Modelo do Power BI que não atualizou: avisa por e-mail quem está em ALERTA_BI_PARA.
+        _scheduler.add_job(_verificar_refresh_bi, 'interval', minutes=15, id='alerta_bi')
         _scheduler.start()
         status = 'ATIVO' if CRON_HABILITADO else 'aguardando CRON_HABILITADO=true'
         print(f"[CRON] Scheduler iniciado ({status})")

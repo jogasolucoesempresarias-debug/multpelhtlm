@@ -2478,6 +2478,18 @@ Devolução por **DTENT** (dia que entrou no estoque). Validado: Sup AFONSO ES-S
     `serviceExceptionJson`; a API só guarda as últimas ~20 do RCA). A correção é do lado do cliente:
     tempo-limite do gateway/perfil Oracle, horário que não bata com rotina noturna do Winthor, ou
     atualização incremental.
+26. **Alerta por e-mail quando um modelo do Power BI não atualiza** (`alerta_bi.py`, job `alerta_bi`,
+    a cada 15 min). Olha RCA, META e Estoque e avisa em três casos: a última atualização falhou, o
+    agendamento está desligado (o Power BI desliga após 4 falhas seguidas) ou o horário passou há
+    90 min e nada começou. Manda um e-mail quando o problema começa, um por dia enquanto durar e um
+    quando normaliza. Destinatários na env **`ALERTA_BI_PARA`** (vírgula; vazia = desligado); exige
+    `CRON_HABILITADO=true` e `RESEND_API_KEY`. Não roda na demo. ⚠️ Não ponha e-mail no código.
+    Problema que **já existia quando o app ligou** (subida de versão, restart) não gera e-mail: fica
+    registrado em silêncio, sem lembrete nem "voltou", e o próximo problema avisa normalmente.
+    Gate: `tests/test_alerta_bi.py`.
+27. **`Type mismatch` no refresh: o Service não ajusta a estrutura do modelo, o Desktop ajusta.** Se o
+    ERP muda o tipo de uma coluna, abrir o `.pbix` oficial, atualizar no Desktop e publicar por cima,
+    com o mesmo nome e no mesmo workspace.
 
 ---
 
