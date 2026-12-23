@@ -1644,6 +1644,7 @@
       const hoje = hojeISO();
       const L = (j.campanhas || []).filter(k => MK.filtro === 'todas' || (MK.filtro === 'andamento' ? k.fim.slice(0, 10) >= hoje : k.fim.slice(0, 10) < hoje));
       const esperando = (j.campanhas || []).reduce((s, k) => s + (+k.n_aguardando || 0), 0);
+      if (j.aprova_ofertas) negContador(esperando);       // o menu acompanha o aviso (mesma conta)
       const canais = j.canais || {};
       el.innerHTML = `<div class="neg-topo"><div><h2 class="neg-h">Marketing</h2>
           <div class="muted">Encartes, redes sociais, e-commerce e jornal: o preço de oferta que o comprador negociou com o fornecedor, aprovado pela direção comercial.</div></div>

@@ -205,3 +205,12 @@ def test_negociacao_que_nao_fechou_sai_da_conta_e_nao_se_aprova(client, mk, entr
     assert k["n_aguardando"] == 0 and k["n_itens"] == 0
     r = client.post(f"/negociacao/api/campanhas/{cid}/decidir", json={"aprovar": True, "itens": [{"negociacao_id": nid, "codprod": 2001}]})
     assert r.get_json()["decididos"] == 0
+
+
+def test_contador_do_menu_acompanha_a_lista():
+    """O número no menu era calculado só ao abrir a página: depois de aprovar, o aviso dizia 14 e o menu 15."""
+    from pathlib import Path
+    js = Path("static/negociacao/negociacao.js").read_text(encoding="utf-8")
+    base = Path("static/negociacao/base.js").read_text(encoding="utf-8")
+    assert "function negContador(n)" in base and "negContador(ctx.ofertas_aguardando)" in base
+    assert "if (j.aprova_ofertas) negContador(esperando);" in js

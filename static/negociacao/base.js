@@ -51,6 +51,18 @@ window.addEventListener('hashchange', () => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
 document.getElementById('overlay').addEventListener('click', closeDrawer);
 
+/* Contador do item "Campanhas e ofertas" no menu: quantos preços esperam quem aprova. A aba Marketing
+   chama de novo sempre que redesenha a lista (depois de aprovar ou recusar), senão o menu ficava com o
+   número da hora em que a página abriu. 0 tira o contador. */
+function negContador(n) {
+  const a = document.querySelector('.side-nav a.item[data-view="neg_marketing"]');
+  if (!a) return;
+  let b = a.querySelector('.neg-badge');
+  if (!(n > 0)) { if (b) b.remove(); return; }
+  if (!b) { a.insertAdjacentHTML('beforeend', ' <span class="neg-badge" title="Preços esperando a sua aprovação"></span>'); b = a.querySelector('.neg-badge'); }
+  b.textContent = n;
+}
+
 /* Unidade (loja, rede…): o seletor só aparece quando há mais de uma. Trocar redesenha a aba. */
 async function negBoot() {
   let ctx = null;
@@ -83,10 +95,7 @@ async function negBoot() {
       $('#neg-unidade').hidden = true;
     }
     // quem aprova ofertas vê quantos preços esperam por ele, no próprio item do menu
-    if (ctx.ofertas_aguardando) {
-      const a = document.querySelector('.side-nav a.item[data-view="neg_marketing"]');
-      if (a && !a.querySelector('.neg-badge')) a.insertAdjacentHTML('beforeend', ` <span class="neg-badge" title="Preços esperando a sua aprovação">${ctx.ofertas_aguardando}</span>`);
-    }
+    negContador(ctx.ofertas_aguardando);
   }
   const pedida = (location.hash || '').slice(1);
   S.view = NEG_VIEWS.includes(pedida) && (pedida !== 'neg_painel' || (ctx && ctx.papel === 'gestor'))
