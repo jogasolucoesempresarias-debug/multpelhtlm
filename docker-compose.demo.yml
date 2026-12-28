@@ -36,6 +36,8 @@ services:
       SECRET_KEY: "${DEMO_SECRET_KEY}"
       # `ia` = Agente de IA (Compras + Comercial). Estado `ativo` só com a chave abaixo.
       MODULOS: "comercial,compras,ia"
+      # aparência nova das demos (visual.py); apagar a linha volta ao visual anterior
+      VISUAL: "novo"
       # ⚠️ SEGREDO — vem do ENV DA STACK (Portainer), nunca literal: repo público.
       OPENAI_API_KEY: "${DEMO_OPENAI_API_KEY}"
       # >>> O INTERRUPTOR <<<  lê o banco sintético, não o Power BI

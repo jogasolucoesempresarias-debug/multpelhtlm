@@ -40,6 +40,11 @@ CRON_HABILITADO = os.getenv('CRON_HABILITADO', 'false').lower() == 'true'
 # send_from_directory('.', ...) nas rotas de cada página — nada depende da rota automática.
 app = Flask(__name__, static_folder=None)
 
+# ── Visual novo (opcional, por instância: VISUAL=novo) ──
+# Sem a env não registra nada e as páginas saem como sempre. Ver visual.py.
+import visual
+visual.ligar(app)
+
 # ── Chave de sessão ──
 # Em produção a SECRET_KEY é OBRIGATÓRIA. Antes havia um fallback fixo ('dev-secret-change-me'):
 # se a variável faltasse no deploy, o app subia "funcionando" com chave pública e QUALQUER UM

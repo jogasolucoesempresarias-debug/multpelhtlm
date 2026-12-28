@@ -2,7 +2,7 @@
 # Stack DEMO DE SUPERMERCADO — demomercado.jogasolucoes.com.br  (Portainer / Swarm + Traefik)
 #
 # A demo do módulo Negociação. Mesmo código da produção; o que muda é ENV:
-#   · MODULOS=compras,negociacao,agendamento — Gestão de Estoque + Negociação + Agendamento (sem Comercial);
+#   · MODULOS=comercial,compras,negociacao,agendamento — Comercial + Gestão de Estoque + Negociação + Agendamento;
 #   · DATA_SOURCE=postgres       — base sintética própria, NUNCA o Power BI de cliente;
 #   · DEMO_PERFIL=mercado        — o gerador monta um supermercado (2 lojas, 4 compradores por
 #                                  setor, fornecedor de uma categoria só).
@@ -37,7 +37,9 @@ services:
       FLASK_ENV: "production"
       TZ: "America/Sao_Paulo"
       SECRET_KEY: "${MERCADO_SECRET_KEY}"
-      MODULOS: "compras,negociacao,agendamento"
+      MODULOS: "comercial,compras,negociacao,agendamento"
+      # aparência nova das demos (visual.py); apagar a linha volta ao visual anterior
+      VISUAL: "novo"
       # supermercado: o gestor define o orçamento de cada comprador no mês (não é 65% da venda)
       ORCAMENTO_MODELO: "comprador"
       # agenda de demonstração: o dia de hoje acompanha a hora enquanto ninguém mexe (agendamento/demo.py)
@@ -98,7 +100,7 @@ services:
     environment:
       TZ: "America/Sao_Paulo"
       DEMO_PERFIL: "mercado"
-      MODULOS: "compras,negociacao,agendamento"
+      MODULOS: "comercial,compras,negociacao,agendamento"
       # ⚠️ As MESMAS lojas do app: o histórico do estoque (aba Evolução) é gravado por unidade.
       # Sem isto o seed grava as unidades padrão do código (as do cliente) e a Evolução das lojas
       # abre vazia.

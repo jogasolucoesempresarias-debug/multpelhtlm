@@ -2615,6 +2615,19 @@ GitHub Actions ficar verde e dê **Update/Re-pull** na stack.
 
 ---
 
+## 🖌 Visual novo — **opcional, por instância** (`VISUAL=novo`)
+
+Aparência das demos (tinta, papel, âmbar da marca, letra Archivo). **Só muda cor, letra, espaço e ícone**:
+filtros, cliques, menu que recolhe e troca de tema continuam sendo os das páginas.
+
+- **Sem a env** (Multpel) `visual.py` não registra nada e as páginas saem byte a byte iguais. Voltar atrás = apagar a env.
+- **Com a env**, cada página HTML recebe `static/visual/novo.css` e `novo.js` no fim do `<head>`. Página nova já nasce vestida:
+  use as classes que existem (`.panel`, `.kpi`, `.tbl-wrap`…) e as variáveis do `tema.css`, sem cor cravada.
+- **Gráficos:** `novo.js` troca as cores antigas do Chart.js pela paleta nova (claro e escuro, conferida para daltonismo).
+  Cor nova cravada numa página precisa entrar no mapa `PAPEIS`.
+- **Páginas do fornecedor** têm CSP que recusa folha externa: recebem `externo.css` embutido, sem afrouxar a política.
+- Teste: `tests/test_visual_novo.py`.
+
 ## 🎨 Tema (claro/escuro)
 
 - Toda a cor vive em **`static/tema.css`** (`:root` = escuro; `:root[data-tema="claro"]` = claro,

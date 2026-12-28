@@ -1,0 +1,50 @@
+/* Visual novo nas páginas com paleta própria: as que o FORNECEDOR abre pelo link (portal, cotação, entrega,
+ * passe) e a pesquisa de preço em campo. Vai embutida na página, porque a CSP delas recusa folha externa. */
+@font-face { font-family: 'Archivo'; src: url('/static/visual/archivo.woff2') format('woff2'); font-weight: 400 800; font-stretch: 100% 125%; font-display: swap; }
+html[data-visual] { --bg: #ffffff; --card: #ffffff; --linha: #dfe1e4; --texto: #13171e; --suave: #59606b; --acento: #13171e; --acento-fundo: #f4f4f3;
+  --ok: #17713f; --ok-fundo: #e6f3ea; --erro: #c2281d; --erro-fundo: #fbe9e7; --alerta: #7a4a00; --alerta-fundo: #fdeecf; --ambar: #f4a52a; }
+html[data-visual] body { font-family: Archivo, 'Segoe UI', Arial, sans-serif; font-variant-numeric: tabular-nums; background: var(--bg); color: var(--texto); }
+html[data-visual] :is(h1, .quando, .q) { font-stretch: 112%; letter-spacing: -.01em; }
+html[data-visual] header { background: var(--ambar); border-bottom: 0; }
+html[data-visual] header :is(.empresa, .meta, .sub, .voltar, h1) { color: #13171e; }
+html[data-visual] header h1 { font-size: 1.5rem; }
+html[data-visual] .empresa { text-transform: none; letter-spacing: 0; font-size: .92rem; font-weight: 600; }
+html[data-visual] header .passos i { background: rgba(19, 23, 30, .22); border-radius: 0; }
+html[data-visual] header .passos i.on { background: #13171e; }
+html[data-visual] header button.leve { background: transparent; border: 1px solid #13171e; color: #13171e; }
+html[data-visual] :is(button, .bt, input, select, textarea, .op label, .conta) { border-radius: 4px; }
+html[data-visual] :is(button.leve, .bt.leve, .passo button, .chips button) { background: #fff; border: 1px solid #a9adb4; color: var(--texto); }
+html[data-visual] :is(input[type=email], input[type=text], input[type=number], input[type=date], input[inputmode], select, textarea, .op label) { border-color: #a9adb4; }
+html[data-visual] :is(.cartao, .item, .extra) { border: 0; border-top: 1px solid var(--linha); border-radius: 0; padding: 16px 0; margin-bottom: 0; background: none; }
+html[data-visual] :is(.cartao, .item):last-child { border-bottom: 1px solid var(--linha); }
+html[data-visual] .item .item { border-bottom: 0; }
+html[data-visual] .escolhe { padding-inline: 10px; }
+html[data-visual] .escolhe.on { background: var(--acento-fundo); box-shadow: inset 0 0 0 2px var(--acento); }
+html[data-visual] a.item:hover { background: var(--acento-fundo); }
+html[data-visual] details.antes .cartao { opacity: 1; }
+html[data-visual] .faz { border-left: 0; }
+html[data-visual] .aviso { border-radius: 4px; }
+html[data-visual] :is(.aviso.info, .conta) { background: var(--acento-fundo); color: var(--texto); }
+html[data-visual] :is(.etq, .et, .forn, h2 .n, nav a i) { border-radius: 3px; }
+html[data-visual] :is(.filtro button) { border-radius: 4px; background: #fff; border: 1px solid #a9adb4; }
+html[data-visual] :is(.filtro button.on, .chips button.on, .dias button.on, .horas button.on) { background: var(--acento); border-color: var(--acento); color: #fff; box-shadow: none; }
+html[data-visual] :is(.dias button, .horas button) { border-color: #a9adb4; }
+html[data-visual] nav a.on { color: var(--texto); border-bottom-color: var(--ambar); }
+html[data-visual] :is(.lk, .voltar, details.antes summary) { color: var(--texto); text-decoration: underline; text-underline-offset: 3px; }
+html[data-visual] :focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
+
+/* passe da doca e link vencido: uma ficha só, sem paleta em variável */
+html[data-visual] .c { border: 0; border-top: 6px solid var(--ambar); border-radius: 0; padding: 22px 0; }
+html[data-visual] .cod { font-family: Archivo, 'Segoe UI', sans-serif; font-stretch: 112%; }
+html[data-visual] body > div:only-child { border: 0; border-top: 6px solid var(--ambar); border-radius: 0; }
+html[data-visual] main > a { color: var(--texto); text-decoration: underline; text-underline-offset: 3px; }
+
+/* pesquisa de preço em campo: escura, como sempre foi */
+html[data-visual][data-tela="campo"] { --bg: #17181b; --surface: #17181b; --surface2: #222428; --line: #34363b; --text: #f3f1ec; --muted: #a7aab0; --accent: #f3f1ec; --green: #74d093; --red: #ff7d6e; --amber: #f4a52a; --texto: #f3f1ec; --acento: #f3f1ec; }
+html[data-visual][data-tela="campo"] header { background: var(--bg); border-bottom: 1px solid var(--line); }
+html[data-visual][data-tela="campo"] header h1 { color: var(--text); font-size: 1.15rem; }
+html[data-visual][data-tela="campo"] :is(input, select) { background: var(--surface2); border-color: #4a4d54; }
+html[data-visual][data-tela="campo"] button:not(.ghost), html[data-visual][data-tela="campo"] .seg button.on { color: #17181b; }
+html[data-visual][data-tela="campo"] .seg { border-radius: 4px; } html[data-visual][data-tela="campo"] .seg button:not(.on) { color: var(--muted); }
+html[data-visual][data-tela="campo"] .card { border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 14px 0; }
+html[data-visual][data-tela="campo"] .fila { background: #33260f; border-radius: 4px; padding: 12px; }
