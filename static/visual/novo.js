@@ -11,21 +11,22 @@
   const claro = () => raiz.dataset.tema === 'claro';
 
   // cor antiga → [nome da variável no novo.css, valor no escuro, valor no claro]
+  // cada valor só pode estar num papel: #1e293b é a GRADE do escuro, por isso a letra do claro é #1f2a3c
   const PAPEIS = {
-    azul:     ['--g-azul',     '#f4a52a', '#e78605', ['#38bdf8', '#0369a1', '#3b82f6']],
-    indigo:   ['--g-indigo',   '#4a9dbd', '#165875', ['#818cf8', '#5457e5', '#2dd4bf']],
-    verde:    ['--g-verde',    '#74d093', '#2f7d59', ['#34d399', '#22c55e', '#047857']],
-    lima:     ['--g-lima',     '#4d9e78', '#557c18', ['#a3e635']],
-    vinho:    ['--g-vinho',    '#c2343f', '#8a1226', ['#7f1d1d']],
-    laranja:  ['--g-laranja',  '#a8573b', '#6f3811', ['#fb923c', '#f97316', '#c2410c']],
-    amarelo:  ['--g-amarelo',  '#ebe474', '#998509', ['#fbbf24', '#eab308', '#f59e0b', '#b45309']],
-    vermelho: ['--g-vermelho', '#f5605f', '#d8213a', ['#f87171', '#ef4444', '#dc2626']],
-    roxo:     ['--g-roxo',     '#cf93d3', '#a94aa6', ['#a78bfa', '#c084fc', '#f472b6', '#7c3aed', '#9333ea']],
-    cinza:    ['--gray',       '#6b6f76', '#8b8f97', ['#475569', '#64748b']],
-    fraco:    ['--text-dim',   '#b4b7bd', '#3b414b', ['#94a3b8', '#8ea3c0', '#cbd5e1']],
-    fio:      ['--border',     '#34363b', '#dfe1e4', ['#1e293b']],
-    texto:    ['--text',       '#f3f1ec', '#13171e', ['#e2e8f0', '#e6edf7']],
-    fundo:    ['--surface2',   '#222428', '#f4f4f3', ['#1a2235', '#111827', '#0a0e17']],
+    azul:     ['--g-azul',     '#38bdf8', '#1a92d4', ['#0369a1', '#3b82f6']],
+    indigo:   ['--g-indigo',   '#818cf8', '#6a6ff2', ['#5457e5', '#2dd4bf']],
+    verde:    ['--g-verde',    '#34d399', '#0fa775', ['#22c55e', '#047857', '#03694c']],
+    lima:     ['--g-lima',     '#a3d635', '#86bc1e', ['#a3e635']],
+    vinho:    ['--g-vinho',    '#a02a40', '#7f1d2d', ['#7f1d1d']],
+    laranja:  ['--g-laranja',  '#f97f3a', '#e8640f', ['#fb923c', '#f97316', '#c2410c', '#ad3a08']],
+    amarelo:  ['--g-amarelo',  '#f9d04e', '#dba800', ['#fbbf24', '#eab308', '#f59e0b', '#b45309', '#934307']],
+    vermelho: ['--g-vermelho', '#f4607a', '#dc2f4f', ['#f87171', '#ef4444', '#dc2626', '#bd1a1a']],
+    roxo:     ['--g-roxo',     '#c084fc', '#a855f0', ['#a78bfa', '#f472b6', '#7c3aed', '#9333ea']],
+    cinza:    ['--gray',       '#64748b', '#8492a6', ['#475569']],
+    fraco:    ['--text-dim',   '#94a3b8', '#1f2a3c', ['#8ea3c0', '#cbd5e1']],
+    fio:      ['--border',     '#1e293b', '#d5dce6', []],
+    texto:    ['--text',       '#e2e8f0', '#0f172a', ['#e6edf7']],
+    fundo:    ['--surface2',   '#1a2235', '#eef1f6', ['#111827', '#0a0e17']],
   };
   const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
   const POR_RGB = new Map();
@@ -59,13 +60,6 @@
 
   // ── gráficos (Chart.js) ──
   const CAMPO_COR = /color$/i;
-  // gráfico que pega a cor principal do tema (`--accent`) receberia tinta; dado é âmbar
-  const TINTA = new Set(['#f3f1ec', '#13171e', '#e2e8f0', '#0f172a'].map(h => rgb(h).join()));
-  function dado(c) {
-    const l = typeof c === 'string' && ler(c.trim());
-    if (!l || !TINTA.has(l.k)) return cor(c);
-    return cor(l.a >= 1 ? '#38bdf8' : `rgba(56, 189, 248, ${l.a})`);
-  }
   function valor(v, conv) {
     if (Array.isArray(v)) return v.map(x => valor(x, conv));
     if (typeof v === 'function') {
@@ -76,20 +70,20 @@
     }
     return conv(v);
   }
-  function pintar(o, fundo, serie) {
+  function pintar(o, fundo) {
     if (!o || typeof o !== 'object' || fundo > 6) return;
     Object.keys(o).forEach(k => {
       const v = o[k];
       if (v == null || k === 'data' || k.charAt(0) === '$' || k.charAt(0) === '_') return;
-      if (CAMPO_COR.test(k) && k !== 'usePointStyle') { const n = valor(v, serie && k !== 'color' ? dado : cor); if (n !== v) o[k] = n; }
+      if (CAMPO_COR.test(k) && k !== 'usePointStyle') { const n = valor(v, cor); if (n !== v) o[k] = n; }
       else if (k === 'borderRadius' && typeof v === 'number' && v > 2) o[k] = 2;
-      else if (typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) pintar(v, fundo + 1, serie);
+      else if (typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) pintar(v, fundo + 1);
     });
   }
   function pintarGrafico(ch) {
     try {
       const c = ch.config;
-      (c.data && c.data.datasets || []).forEach(d => pintar(d, 0, true));
+      (c.data && c.data.datasets || []).forEach(d => pintar(d, 0));
       const bruto = c._config && c._config.options;
       if (bruto) pintar(bruto, 0);
     } catch (e) { /* gráfico fora do padrão fica com a cor que veio */ }
@@ -110,7 +104,7 @@
   const HEX_G = new RegExp(HEX.source, 'gi'), FUN_G = new RegExp(FUN.source, 'gi');
   // letra usa o tom de texto (mais claro no escuro, mais fundo no claro); o resto usa o do gráfico, para o
   // quadradinho da legenda bater com a barra
-  const LETRA = { '--g-azul': '--text', '--g-indigo': '--accent2', '--g-verde': '--green', '--g-laranja': '--orange', '--g-amarelo': '--yellow', '--g-vermelho': '--red', '--g-roxo': '--purple' };
+  const LETRA = { '--g-azul': '--accent', '--g-indigo': '--accent2', '--g-verde': '--green', '--g-laranja': '--orange', '--g-amarelo': '--yellow', '--g-vermelho': '--red', '--g-roxo': '--purple', '--gray': '--text-mute' };
   const variavel = letra => t => {
     const l = ler(t), p = l && POR_RGB.get(l.k);
     if (!p) return t;
@@ -157,10 +151,17 @@
     '🏭': 'fabrica', '⏱': 'relogio', '🏷': 'etiqueta', '🧪': 'frasco', '🤝': 'conversa', '📋': 'lista', '🔎': 'confere', '📣': 'megafone', '📢': 'megafone',
     '🚚': 'caminhao', '🚛': 'caminhao', '🚪': 'porta', '🛂': 'porta', '🧾': 'lista', '💡': 'lampada', '☀': 'sol', '🌙': 'lua',
   };
+  // cor do ícone no menu lateral; na escolha de módulo ele fica em tinta (o CSS só pinta dentro do .side-nav)
+  const TOM = {
+    barras: 'azul', alvo: 'vermelho', pessoas: 'indigo', cracha: 'agua', taca: 'amarelo', pastas: 'laranja', abc: 'azul', mix: 'roxo', radar: 'agua', linha: 'verde',
+    bussola: 'laranja', volta: 'verde', nota: 'azul', calendario: 'indigo', ajuste: 'cinza', painel: 'azul', carrinho: 'verde', vazio: 'vermelho', dinheiro: 'amarelo',
+    caixa: 'laranja', parado: 'roxo', ampulheta: 'amarelo', lixo: 'cinza', proibido: 'vermelho', galpao: 'agua', balanca: 'indigo', fabrica: 'azul', relogio: 'laranja',
+    etiqueta: 'rosa', frasco: 'agua', conversa: 'azul', lista: 'indigo', confere: 'verde', megafone: 'rosa', caminhao: 'azul', lampada: 'amarelo', porta: 'laranja', engrenagem: 'cinza',
+  };
   function icone(el) {
     if (el.firstElementChild) return;
     const nome = POR_EMOJI[el.textContent.trim().replace(/\ufe0f/g, '')];
-    if (nome) el.innerHTML = `<svg class="ic-traco" viewBox="0 0 24 24" aria-hidden="true"><path d="${D[nome]}"/></svg>`;
+    if (nome) el.innerHTML = `<svg class="ic-traco t-${TOM[nome] || 'cinza'}" viewBox="0 0 24 24" aria-hidden="true"><path d="${D[nome]}"/></svg>`;
   }
 
   const SEL_COR = '[style*="#"],[style*="rgb"]', SEL_IC = '.side-nav .ic, .card > .ico, .ferramenta > .ico, .tema-btn';

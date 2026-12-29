@@ -2617,7 +2617,9 @@ GitHub Actions ficar verde e dê **Update/Re-pull** na stack.
 
 ## 🖌 Visual novo — **opcional, por instância** (`VISUAL=novo`)
 
-Aparência das demos (tinta, papel, âmbar da marca, letra Archivo). **Só muda cor, letra, espaço e ícone**:
+Dois ambientes. **Entrada** (login, trocar senha, escolha de módulo): tinta, papel e a faixa âmbar da marca. **Telas de trabalho**:
+as cores do `tema.css` (fundo azulado, cartão branco, azul) com faixa, valor e ícone coloridos, porque ali a cor avisa (vermelho é
+ruptura, laranja é crítico). A letra é a Archivo nos dois. **Só muda cor, letra, espaço e ícone**:
 filtros, cliques, menu que recolhe e troca de tema continuam sendo os das páginas.
 
 - **Sem a env** (Multpel) `visual.py` não registra nada e as páginas saem byte a byte iguais. Voltar atrás = apagar a env.
